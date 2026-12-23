@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="tile"><rect x="40" y="40" width="944" height="944" rx="228"/></clipPath>
+    <filter id="blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="120"/></filter>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="#0f1013"/>
+    <g filter="url(#blur)">
+      <circle cx="200" cy="230" r="270" fill="#7a5cf0"/>
+      <circle cx="860" cy="300" r="250" fill="#2b7fe0"/>
+      <circle cx="560" cy="960" r="270" fill="#1fae69"/>
+    </g>
+  </g>
+  <path d="M236 330 L236 694 L372 612 L372 412 Z" fill="#fff" fill-opacity=".42" stroke="#fff" stroke-opacity=".42" stroke-width="44" stroke-linejoin="round"/>
+  <path d="M452 306 L452 718 L800 512 Z" fill="#fff" stroke="#fff" stroke-width="56" stroke-linejoin="round"/>
+</svg>

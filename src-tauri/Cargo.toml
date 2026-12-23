@@ -1,0 +1,44 @@
+[package]
+name = "followme"
+version = "0.2.2"
+description = "Personal desktop workspace for planning, scripting and tracking social videos."
+authors = ["Golby"]
+edition = "2024"
+publish = false
+
+[lib]
+# The suffix keeps the library name from clashing with the binary on Windows.
+name = "followme_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+thiserror = "2"
+rfd = "0.15"
+open = "5"
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["gzip", "json", "native-tls-no-default"] }
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+sha2 = "0.11"
+base64 = "0.23"
+url = "2"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

@@ -1,0 +1,281 @@
+use std::collections::HashMap;
+use std::fs;
+
+use chrono::{Days, Local};
+use rusqlite::Connection;
+
+use crate::db::Db;
+use crate::error::AppError;
+use crate::models::*;
+use crate::tests::{Fixture, post, script, video};
+use crate::youtube::{Account, Fetched, State, Totals, Upload, seconds};
+
+fn day(back: u64) -> String {
+    Local::now().date_naive().checked_sub_days(Days::new(back)).unwrap().to_string()
+}
+
+fn at(back: u64) -> String {
+    format!("{}T18:00", day(back))
+}
+
+fn live(id: &str, title: &str, back: u64, views: i64) -> Upload {
+    Upload {
+        id: id.into(),
+        title: title.into(),
+        description: format!("About {title}"),
+        state: State::Live { at: at(back), listed: true },
+        short: true,
+        views: Some(views),
+        likes: Some(views / 10),
+        comments: Some(1),
+    }
+}
+
+fn fetched(uploads: Vec<Upload>) -> Fetched {
+    Fetched {
+        account: Account { youtube_id: "UC1".into(), title: "Golby".into(), handle: "@golby".into(), subscribers: Some(1200), ..Default::default() },
+        uploads,
+        ..Default::default()
+    }
+}
+
+/// A workspace with its first channel connected. Returns the ids of the channel and its project.
+fn connected() -> (Fixture, String, String) {
+    let db = Fixture::new();
+    let workspace = db.load().unwrap();
+    let (channel, project) = (workspace.channels[0].id.clone(), workspace.projects[0].id.clone());
+    let account = fetched(vec![]).account;
+    assert!(!db.check_youtube(&channel, &account).unwrap());
+    db.link_youtube(&channel, &account, Some(&project)).unwrap();
+    (db, channel, project)
+}
+
+fn posts(db: &Db) -> HashMap<String, Post> {
+    db.load().unwrap().posts.into_iter().map(|p| (p.external_id.clone(), p)).collect()
+}
+
+fn numbers(db: &Db, post_id: &str) -> Vec<PostNumbers> {
+    db.load().unwrap().post_numbers.into_iter().filter(|n| n.post_id == post_id).collect()
+}
+
+#[test]
+fn a_video_listed_twice_is_saved_once() {
+    let (db, channel, _) = connected();
+    db.save_video(&video("a")).unwrap();
+    db.save_post(&Post { title: "Planned".into(), ..post("p", "a", &channel, "planned") }).unwrap();
+    let twice = || fetched(vec![live("x", "One", 2, 50), live("y", "Planned", 0, 70), live("x", "One", 2, 50), live("y", "Planned", 0, 70)]);
+    let result = db.apply_youtube(&channel, &twice()).unwrap();
+    assert_eq!((result.added, result.linked), (1, 1));
+    assert_eq!(db.apply_youtube(&channel, &twice()).unwrap().added, 0);
+    let workspace = db.load().unwrap();
+    assert_eq!((workspace.videos.len(), workspace.posts.len()), (2, 2));
+}
+
+#[test]
+fn the_first_sync_imports_the_channel() {
+    let (db, channel, project) = connected();
+    assert!(db.youtube_known(&channel).unwrap().1);
+    let mut data = fetched(vec![
+        live("new", "New one", 2, 50),
+        live("old", "Old one", 400, 9000),
+        Upload { state: State::Scheduled("2099-01-05T17:00".into()), views: None, likes: None, comments: None, ..live("soon", "Soon", 0, 0) },
+        Upload { state: State::Hidden, ..live("draft", "Draft", 0, 0) },
+        Upload { state: State::Live { at: at(9), listed: false }, ..live("unlisted", "For friends", 9, 3) },
+    ]);
+    data.kinds.insert("old".into(), "long");
+    data.totals.insert("old".into(), Totals { shares: Some(4), followers_gained: Some(-2), watch_hours: Some(12.5), avg_watched: Some(41.2) });
+    data.past_views = vec![(day(29), HashMap::from([("old".to_string(), 8500)]))];
+    data.days = vec![(day(5), 10), (day(4), -3), (day(3), 7)];
+
+    let result = db.apply_youtube(&channel, &data).unwrap();
+    assert_eq!((result.added, result.linked), (3, 0));
+    let workspace = db.load().unwrap();
+    let posted: Vec<_> = workspace.videos.iter().filter(|v| v.stage == "posted").collect();
+    assert_eq!(posted.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(), ["New one", "Old one"]);
+    assert_eq!((posted[0].format.as_str(), posted[1].format.as_str()), ("short", "long"));
+    assert!(workspace.videos.iter().all(|v| v.project_id.as_deref() == Some(&project)));
+    let soon = workspace.videos.iter().find(|v| v.title == "Soon").unwrap();
+    assert_eq!((soon.stage.as_str(), soon.target_date.as_deref()), ("ready", Some("2099-01-05")));
+
+    let posts = posts(&db);
+    assert_eq!((posts["soon"].status.as_str(), posts["soon"].publish_at.as_deref()), ("planned", Some("2099-01-05T17:00")));
+    assert_eq!((posts["old"].status.as_str(), posts["old"].url.as_str()), ("posted", "https://youtu.be/old"));
+    assert_eq!((posts["old"].publish_at.clone(), posts["old"].caption.as_str()), (Some(at(400)), "About Old one"));
+    let old = numbers(&db, &posts["old"].id);
+    assert_eq!(old.iter().map(|n| (n.day.clone(), n.views)).collect::<Vec<_>>(), [(day(29), Some(8500)), (day(0), Some(9000))]);
+    assert_eq!((old[1].shares, old[1].followers_gained, old[1].watch_hours), (Some(4), Some(-2), Some(12.5)));
+    assert!(numbers(&db, &posts["soon"].id).is_empty());
+
+    // 1200 today, and each earlier day is worked out from the changes after it.
+    let followers: Vec<_> = workspace.channel_numbers.iter().map(|n| (n.day.clone(), n.followers)).collect();
+    assert_eq!(followers, [(day(5), 1196), (day(4), 1193), (day(3), 1200), (day(0), 1200)]);
+    let link = &workspace.youtube[0];
+    assert_eq!((link.title.as_str(), link.error.as_str(), link.synced_at.is_some()), ("Golby", "", true));
+    assert_eq!(workspace.channels[0].url, "https://www.youtube.com/@golby");
+    assert!(!db.youtube_known(&channel).unwrap().1);
+}
+
+#[test]
+fn existing_posts_are_linked_instead_of_doubled() {
+    let (db, channel, _) = connected();
+    for id in ["a", "b", "c"] {
+        db.save_video(&video(id)).unwrap();
+    }
+    db.save_script(&script("s", "cs", &["Ahoj"])).unwrap();
+    let mine = |id: &str, video: &str, status: &str, title: &str, url: &str| Post {
+        title: title.into(),
+        url: url.into(),
+        caption: "My own text".into(),
+        ..post(id, video, &channel, status)
+    };
+    // Planned under the video's own title, typed in with a link, and planned with a different upload time.
+    db.save_post(&mine("p1", "a", "planned", "", "")).unwrap();
+    db.save_post(&mine("p2", "b", "posted", "Something else", "https://www.youtube.com/shorts/bbb")).unwrap();
+    db.save_post(&mine("p3", "c", "planned", "Hrad za 24 hodin", "")).unwrap();
+    let scheduled = Upload { state: State::Scheduled("2099-02-01T12:00".into()), ..live("ccc", "Hrad za 24 hodin #minecraft", 0, 0) };
+    let data = fetched(vec![
+        live("ancient", "Video a", 900, 5),
+        live("aaa", "VIDEO A #shorts", 0, 70),
+        live("bbb", "Title on YouTube", 30, 80),
+        scheduled,
+    ]);
+    let result = db.apply_youtube(&channel, &data).unwrap();
+    // The old video with the same name is a video of its own, not the planned one.
+    assert_eq!((result.added, result.linked), (1, 3));
+    let posts = posts(&db);
+    assert_eq!((posts["aaa"].id.as_str(), posts["bbb"].id.as_str(), posts["ccc"].id.as_str()), ("p1", "p2", "p3"));
+    assert_eq!((posts["aaa"].status.as_str(), posts["aaa"].publish_at.clone()), ("posted", Some(at(0))));
+    assert_eq!((posts["bbb"].title.as_str(), posts["bbb"].url.as_str()), ("Title on YouTube", "https://www.youtube.com/shorts/bbb"));
+    // Not live yet, so the text written here stays.
+    assert_eq!((posts["ccc"].title.as_str(), posts["ccc"].caption.as_str()), ("Hrad za 24 hodin", "My own text"));
+    assert_eq!((posts["ccc"].status.as_str(), posts["ccc"].publish_at.as_deref()), ("planned", Some("2099-02-01T12:00")));
+    let workspace = db.load().unwrap();
+    let stage = |id: &str| workspace.videos.iter().find(|v| v.id == id).unwrap().stage.clone();
+    assert_eq!((stage("a"), stage("c")), ("posted".to_string(), "idea".to_string()));
+    assert_eq!(workspace.videos.iter().find(|v| v.id == "a").unwrap().title, "Video a");
+    assert_eq!(workspace.scripts[0].scenes[0].spoken, "Ahoj");
+    assert_eq!(db.apply_youtube(&channel, &data).unwrap(), Default::default());
+}
+
+#[test]
+fn syncing_again_only_saves_what_changed() {
+    let (db, channel, _) = connected();
+    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 100)])).unwrap();
+    let id = posts(&db)["a"].id.clone();
+    // Yesterday's row stands in for a sync from the day before.
+    let row = PostNumbers { click_rate: Some(6.5), ..numbers(&db, &id)[0].clone() };
+    db.save_numbers(&[PostNumbers { day: day(1), ..row.clone() }], &[]).unwrap();
+    db.delete_post_numbers(&id, &day(0)).unwrap();
+    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 100)])).unwrap();
+    assert_eq!(numbers(&db, &id).len(), 1);
+    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 130)])).unwrap();
+    db.save_numbers(&[PostNumbers { views: Some(130), ..row }], &[]).unwrap();
+    // The click rate can only be typed in, so a sync has to keep it.
+    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 150)])).unwrap();
+    let rows = numbers(&db, &id);
+    assert_eq!((rows.len(), rows[1].views, rows[1].click_rate), (2, Some(150), Some(6.5)));
+}
+
+#[test]
+fn deleted_things_stay_deleted() {
+    let (db, channel, _) = connected();
+    let data = fetched(vec![live("a", "A", 3, 1), live("b", "B", 2, 1), live("c", "C", 1, 1)]);
+    db.apply_youtube(&channel, &data).unwrap();
+    let all = posts(&db);
+    db.delete_video(&all["a"].video_id).unwrap();
+    db.delete_post(&all["b"].id).unwrap();
+    assert_eq!(db.apply_youtube(&channel, &data).unwrap().added, 0);
+    assert_eq!(db.load().unwrap().posts.len(), 1);
+    // Gone from YouTube: nothing is deleted here, it is only marked.
+    db.apply_youtube(&channel, &fetched(vec![])).unwrap();
+    assert!(posts(&db)["c"].missing);
+    db.apply_youtube(&channel, &data).unwrap();
+    assert!(!posts(&db)["c"].missing);
+}
+
+#[test]
+fn youtube_corrects_a_guessed_format_once() {
+    let (db, channel, _) = connected();
+    let mut data = fetched(vec![live("a", "A", 3, 1)]);
+    db.apply_youtube(&channel, &data).unwrap();
+    let format = |db: &Db| db.load().unwrap().videos[0].format.clone();
+    assert_eq!(format(&db), "short");
+    data.kinds.insert("a".into(), "long");
+    data.uploads[0].title = "A, renamed".into();
+    db.apply_youtube(&channel, &data).unwrap();
+    assert_eq!((format(&db).as_str(), db.load().unwrap().videos[0].title.as_str()), ("long", "A, renamed"));
+    let edited = Video { format: "short".into(), title: "My name".into(), ..db.load().unwrap().videos[0].clone() };
+    db.save_video(&edited).unwrap();
+    data.uploads[0].title = "A, again".into();
+    db.apply_youtube(&channel, &data).unwrap();
+    assert_eq!((format(&db).as_str(), db.load().unwrap().videos[0].title.as_str()), ("short", "My name"));
+}
+
+#[test]
+fn disconnecting_removes_youtube_numbers_and_keeps_the_rest() {
+    let (db, channel, _) = connected();
+    let data = fetched(vec![live("a", "A", 3, 100)]);
+    db.apply_youtube(&channel, &data).unwrap();
+    let id = posts(&db)["a"].id.clone();
+    let typed = PostNumbers { post_id: id.clone(), day: day(2), views: Some(40), ..Default::default() };
+    db.save_numbers(&[typed], &[]).unwrap();
+    db.unlink_youtube(&channel).unwrap();
+    let left = db.load().unwrap();
+    assert_eq!((left.videos.len(), left.posts.len(), left.youtube.len(), left.channel_numbers.len()), (1, 1, 0, 0));
+    assert_eq!(numbers(&db, &id).iter().map(|n| n.views).collect::<Vec<_>>(), [Some(40)]);
+    assert!(db.apply_youtube(&channel, &data).is_err());
+    // Connecting again finds the same post by its link.
+    db.link_youtube(&channel, &data.account, None).unwrap();
+    let again = db.apply_youtube(&channel, &data).unwrap();
+    assert_eq!((again.added, again.linked, db.load().unwrap().posts.len()), (0, 1, 1));
+}
+
+#[test]
+fn the_wrong_channel_is_refused() {
+    let (db, first, _) = connected();
+    let second = db.load().unwrap().channels[1].id.clone();
+    let (same, other) = (fetched(vec![]).account, Account { youtube_id: "UC2".into(), title: "Golby EN".into(), ..Default::default() });
+    let taken = db.check_youtube(&second, &same).unwrap_err().to_string();
+    assert!(taken.contains("already connected as Main channel"), "{taken}");
+    let swapped = db.check_youtube(&first, &other).unwrap_err().to_string();
+    assert!(swapped.contains("Golby EN") && swapped.contains("connected to Golby"), "{swapped}");
+    assert!(db.check_youtube(&first, &same).unwrap());
+    db.youtube_failed(&first, &AppError::SignedOut).unwrap();
+    assert!(db.load().unwrap().youtube[0].signed_out);
+    db.signed_in_again(&first).unwrap();
+    assert!(!db.load().unwrap().youtube[0].signed_out);
+}
+
+#[test]
+fn a_workspace_from_the_first_version_is_backed_up_and_upgraded() {
+    let path = std::env::temp_dir().join(format!("followme-test-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&path).unwrap();
+    {
+        let old = Connection::open(path.join("followme.sqlite")).unwrap();
+        old.execute_batch(include_str!("../migrations/001_initial.sql")).unwrap();
+        old.execute_batch(
+            "INSERT INTO channels (id, platform, name) VALUES ('c', 'youtube', 'Mine');
+             INSERT INTO videos (id, title, format, stage, created_at, updated_at) VALUES ('v', 'Hrad', 'short', 'idea', '', '');
+             INSERT INTO posts (id, video_id, channel_id, status, created_at) VALUES ('p', 'v', 'c', 'planned', '');
+             PRAGMA application_id = 0x464D4531;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let db = Db::open(&path).unwrap();
+    let workspace = db.load().unwrap();
+    assert_eq!((workspace.videos[0].title.as_str(), workspace.posts[0].external_id.as_str()), ("Hrad", ""));
+    let copy = db.backups().unwrap().into_iter().find(|b| b.name.starts_with("before-update")).unwrap();
+    // The copy is still in the old format, and restoring it upgrades it again.
+    db.restore(&copy.name).unwrap();
+    assert_eq!(db.load().unwrap().posts.len(), 1);
+    drop(db);
+    assert_eq!(Db::open(&path).unwrap().backups().unwrap().len(), 2);
+    fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
+fn durations_are_read_in_seconds() {
+    assert_eq!((seconds("PT45S"), seconds("PT1M5S"), seconds("PT1H2M3S"), seconds("P1DT1S")), (45, 65, 3723, 86_401));
+    assert_eq!((seconds("P0D"), seconds("")), (0, 0));
+}
