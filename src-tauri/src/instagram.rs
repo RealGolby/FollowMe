@@ -9,7 +9,7 @@ use ureq::Agent;
 
 use crate::error::{AppError, Result, invalid};
 use crate::http::{agent, read};
-use crate::platform::{Account, Fetched, State, Totals, Upload, count, local_time, round, text, time};
+use crate::platform::{Account, Fetched, State, Totals, Upload, caption_title, count, local_time, round, text, time};
 use crate::secrets::Secrets;
 use crate::sync::Linked;
 
@@ -21,7 +21,6 @@ const REEL_METRICS: &str = "views,likes,comments,shares,saved,ig_reels_video_vie
 const METRICS: &str = "views,likes,comments,shares,saved";
 /// Meta has no daily follower counts from before this day.
 const FOLLOWERS_SINCE: NaiveDate = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
-const TITLE_LENGTH: usize = 80;
 
 /// A token that works, until the user has picked one of its accounts.
 struct Pending {
@@ -165,7 +164,7 @@ impl Instagram {
                             let numbers = metrics.filter_map(|m| Some((text(&m["name"]), m["values"][0]["value"].as_f64()?)));
                             found.insert(id.clone(), numbers.collect());
                         }
-                        Err(error @ (AppError::SignedOut(_) | AppError::Refused(_) | AppError::Busy)) => return Err(error),
+                        Err(error @ (AppError::SignedOut(_) | AppError::Refused(_) | AppError::Busy(_))) => return Err(error),
                         Err(error) => {
                             problem = Some(error);
                             failed.push(id.clone());
@@ -258,7 +257,7 @@ fn problem(error: &Value) -> AppError {
     let message = error["error_user_msg"].as_str().or(error["message"].as_str()).unwrap_or("Something went wrong there.");
     match error["code"].as_i64().unwrap_or(0) {
         102 | 190 => AppError::SignedOut(NAME),
-        4 | 17 | 32 | 613 | 80_002 => AppError::Busy,
+        4 | 17 | 32 | 613 | 80_002 => AppError::Busy(NAME),
         10 if message.contains("business or creator") => {
             AppError::Refused("This is a personal account. Switch it to a creator account in Instagram's settings first.".into())
         }
@@ -276,7 +275,7 @@ fn upload(media: &Value) -> Option<Upload> {
     Some(Upload {
         id: media["id"].as_str()?.into(),
         url: text(&media["permalink"]),
-        title: title(&caption).unwrap_or_else(|| format!("Reel from {}", &at[..10])),
+        title: caption_title(&caption).unwrap_or_else(|| format!("Reel from {}", &at[..10])),
         titled: false,
         description: caption,
         state: State::Live { at, listed: video },
@@ -285,21 +284,4 @@ fn upload(media: &Value) -> Option<Upload> {
         likes: count(&media["like_count"]),
         comments: count(&media["comments_count"]),
     })
-}
-
-/// Instagram has no titles, so the first line of the caption stands in for one, without the hashtags after it.
-pub fn title(caption: &str) -> Option<String> {
-    let line = caption.lines().find_map(|line| {
-        let mut words: Vec<&str> = line.split_whitespace().collect();
-        while words.last().is_some_and(|w| w.starts_with('#')) {
-            words.pop();
-        }
-        words.iter().any(|w| w.contains(char::is_alphanumeric)).then(|| words.join(" "))
-    })?;
-    if line.chars().count() <= TITLE_LENGTH {
-        return Some(line);
-    }
-    let start: String = line.chars().take(TITLE_LENGTH).collect();
-    let whole_words = start.rsplit_once(' ').map_or(start.as_str(), |(words, _)| words);
-    Some(format!("{}…", whole_words.trim_end_matches(|c: char| !c.is_alphanumeric())))
 }

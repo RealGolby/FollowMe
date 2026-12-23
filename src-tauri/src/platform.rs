@@ -5,6 +5,8 @@ use chrono::{DateTime, Local};
 use serde::Serialize;
 use serde_json::Value;
 
+const TITLE_LENGTH: usize = 80;
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -96,4 +98,31 @@ pub fn time(value: &Value) -> Option<DateTime<Local>> {
 
 pub fn local_time(value: &Value) -> Option<String> {
     Some(time(value)?.format("%Y-%m-%dT%H:%M").to_string())
+}
+
+/// A hashtag can stick to the word before it, as in "wow😎#minecraft".
+pub fn before_hashtag(word: &str) -> &str {
+    let tag = word.match_indices('#').find(|(i, _)| word[i + 1..].starts_with(char::is_alphabetic));
+    tag.map_or(word, |(i, _)| &word[..i])
+}
+
+/// Where posts have no titles, the first line of the caption stands in for one, without the hashtags after it.
+pub fn caption_title(caption: &str) -> Option<String> {
+    let line = caption.lines().find_map(|line| {
+        let mut words: Vec<&str> = line.split_whitespace().collect();
+        while let Some(word) = words.pop() {
+            let start = before_hashtag(word);
+            if !word.starts_with('#') {
+                words.extend((!start.is_empty()).then_some(start));
+                break;
+            }
+        }
+        words.iter().any(|w| w.contains(char::is_alphanumeric)).then(|| words.join(" "))
+    })?;
+    if line.chars().count() <= TITLE_LENGTH {
+        return Some(line);
+    }
+    let start: String = line.chars().take(TITLE_LENGTH).collect();
+    let whole_words = start.rsplit_once(' ').map_or(start.as_str(), |(words, _)| words);
+    Some(format!("{}…", whole_words.trim_end_matches(|c: char| !c.is_alphanumeric())))
 }

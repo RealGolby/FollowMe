@@ -3,7 +3,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { draftVideo } from "@/app/drafts";
-import { go, saveVideo, useApp, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { go, saveVideo, useApp, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { addDays, dayKey } from "@/domain/dates";
 import { followersGained, formatChange, sumKnown, viewsGained } from "@/domain/numbers";
 import { STAGES } from "@/domain/types";
@@ -11,20 +11,21 @@ import { PostRow } from "@/pages/posts";
 import { Stat } from "@/pages/numbers";
 import { TodoRow } from "@/pages/todos";
 import { VideoCard } from "@/pages/videos";
+import { FilterMenu } from "@/ui/filter-menu";
 import { Button, Empty, IconButton } from "@/ui/kit";
 
 export function TodayPage() {
   const { videos, posts, todos, channels, projects } = useWorkspace();
   const { numbersByPost, numbersByChannel } = useIndex();
   const projectId = useApp((s) => s.projectId);
-  const inScope = useInScope();
+  const { inScope, postInScope } = useFilter();
   const [idea, setIdea] = useState("");
   const today = dayKey();
   const soon = addDays(today, 7);
   const from = addDays(today, -28);
 
   const duePosts = posts.filter(
-    (p) => p.status === "planned" && p.publishAt && p.publishAt.slice(0, 10) <= soon && inScope(p.videoId),
+    (p) => p.status === "planned" && p.publishAt && p.publishAt.slice(0, 10) <= soon && postInScope(p),
   );
   const dueTodos = todos.filter((t) => !t.doneAt && t.dueDate && t.dueDate <= soon && inScope(t.videoId));
   const next = [
@@ -41,10 +42,10 @@ export function TodayPage() {
     )
     .slice(0, 6);
 
-  const posted = posts.filter((p) => p.status === "posted" && inScope(p.videoId));
+  const posted = posts.filter((p) => p.status === "posted" && postInScope(p));
   const views = sumKnown(posted.map((p) => viewsGained(p, numbersByPost.get(p.id), from)));
   const used = new Set(posted.map((p) => p.channelId));
-  const visible = channels.filter((c) => projectId === null || used.has(c.id));
+  const visible = channels.filter((c) => !c.archived && (projectId === null || used.has(c.id)));
   const followers = sumKnown(visible.map((c) => followersGained(numbersByChannel.get(c.id), from)));
   const project = projects.find((p) => p.id === projectId);
 
@@ -52,6 +53,7 @@ export function TodayPage() {
     <>
       <header className="page-head !mb-5">
         <h1>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</h1>
+        <FilterMenu />
       </header>
       <form
         className="surface mb-10 flex items-center gap-4 py-2 pr-2.5 pl-5 focus-within:bg-fill-2"

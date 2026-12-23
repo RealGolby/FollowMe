@@ -8,10 +8,10 @@ use serde::Serialize;
 use crate::db::Db;
 use crate::error::{AppError, Result, invalid};
 use crate::models::Link;
-use crate::platform::{Account, Fetched, State, Upload};
+use crate::platform::{Account, Fetched, State, Upload, before_hashtag};
 use crate::store::{list, now, settle_stage, top_of};
 
-/// The same video usually goes up everywhere within days. Later, an equal title is more likely a new video.
+/// The same video usually goes up everywhere within days. Later, only a title that nothing else has is proof enough.
 const SAME_VIDEO_DAYS: i64 = 30;
 
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -62,15 +62,19 @@ type Counts = [Option<f64>; 8];
 
 /// Hashtags, emoji and punctuation often differ, so "Castle! #shorts" is still the post planned as "castle".
 fn plain(text: &str) -> String {
-    let words = text.split_whitespace().filter(|w| !w.starts_with('#'));
+    let words = text.split_whitespace().filter(|w| !w.starts_with('#')).map(before_hashtag);
     let words = words.map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase());
     words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn is_distinct(plain_title: &str) -> bool {
+    plain_title.split(' ').count() > 2
 }
 
 /// Whether a caption starts with this title. One or two words have to be all of it, or "Part 1" would fit anything.
 fn opens(caption: &str, title: &str) -> bool {
     let rest = if title.is_empty() { None } else { caption.strip_prefix(title) };
-    rest.is_some_and(|rest| rest.is_empty() || (rest.starts_with(' ') && title.split(' ').count() > 2))
+    rest.is_some_and(|rest| rest.is_empty() || (rest.starts_with(' ') && is_distinct(title)))
 }
 
 fn is_named(upload: &Upload, title: &str) -> bool {
@@ -78,8 +82,16 @@ fn is_named(upload: &Upload, title: &str) -> bool {
     !title.is_empty() && (title == plain(&upload.title) || (!upload.titled && opens(&plain(&upload.description), &title)))
 }
 
+impl Known {
+    /// Whether only its text can tell which upload it is. The links from TikTok's share button don't say.
+    fn unnamed(&self) -> bool {
+        let short = ["vm.tiktok.com/", "vt.tiktok.com/", "tiktok.com/t/"].iter().any(|start| self.url.contains(start));
+        self.external_id.is_empty() && (self.url.is_empty() || short)
+    }
+}
+
 fn is_same(post: &Known, upload: &Upload) -> bool {
-    if !post.external_id.is_empty() || !post.url.is_empty() {
+    if !post.unnamed() {
         return post.external_id == upload.id || (post.external_id.is_empty() && upload.is_at(&post.url));
     }
     // An older video with the same name can't be the one that is still planned.
@@ -97,20 +109,25 @@ fn days_between(a: &str, b: &str) -> Option<i64> {
     Some((day(a)? - day(b)?).num_days())
 }
 
-/// The video this upload is another copy of. The closest one wins.
-fn same_video(videos: &[Elsewhere], upload: &Upload) -> Option<usize> {
+/// The video this upload is another copy of. The closest one wins. `once` means no other upload has this title.
+fn same_video(videos: &[Elsewhere], upload: &Upload, once: bool) -> Option<usize> {
     let State::Live { at, .. } = &upload.state else { return None };
     if !upload.short {
         return None;
     }
     let title = plain(&upload.title);
-    let found = videos.iter().enumerate().filter_map(|(i, video)| {
-        let apart = days_between(at, &video.day)?;
-        let possible = if video.posted { apart.abs() <= SAME_VIDEO_DAYS } else { apart >= 0 };
-        let same = is_named(upload, &video.title) || video.captions.iter().any(|caption| opens(&plain(caption), &title));
-        (possible && same).then_some((apart.abs(), i))
+    let same = videos.iter().enumerate().filter(|(_, video)| {
+        is_named(upload, &video.title) || video.captions.iter().any(|caption| opens(&plain(caption), &title))
     });
-    found.min().map(|(_, i)| i)
+    let same: Vec<(i64, usize)> = same.filter_map(|(i, video)| Some((days_between(at, &video.day)?, i))).collect();
+    let near = same.iter().filter(|(apart, i)| if videos[*i].posted { apart.abs() <= SAME_VIDEO_DAYS } else { *apart >= 0 });
+    if let Some((_, i)) = near.min_by_key(|(apart, _)| apart.abs()) {
+        return Some(*i);
+    }
+    match same[..] {
+        [(_, i)] if once && videos[i].posted && is_distinct(&plain(&videos[i].title)) => Some(i),
+        _ => None,
+    }
 }
 
 impl Db {
@@ -235,7 +252,7 @@ impl Db {
             for by_title in [false, true] {
                 for upload in &uploads {
                     let fits = |(i, p): &(usize, &Known)| {
-                        !used.contains(i) && (p.external_id.is_empty() && p.url.is_empty()) == by_title && is_same(p, upload)
+                        !used.contains(i) && p.unnamed() == by_title && is_same(p, upload)
                     };
                     if taken.contains_key(upload.id.as_str()) {
                         continue;
@@ -247,6 +264,10 @@ impl Db {
                 }
             }
             let today = now()[..10].to_string();
+            let mut titles: HashMap<String, usize> = HashMap::new();
+            for upload in &uploads {
+                *titles.entry(plain(&upload.title)).or_default() += 1;
+            }
             for upload in uploads {
                 let index = match taken.get(upload.id.as_str()) {
                     Some(i) => *i,
@@ -256,7 +277,7 @@ impl Db {
                             continue;
                         }
                         let kind = fetched.kinds.get(&upload.id).copied();
-                        posts.push(match same_video(&elsewhere, upload) {
+                        posts.push(match same_video(&elsewhere, upload, titles[&plain(&upload.title)] == 1) {
                             Some(i) => join(conn, channel_id, &elsewhere.swap_remove(i), upload)?,
                             None => import(conn, channel_id, project.as_deref(), upload, kind)?,
                         });

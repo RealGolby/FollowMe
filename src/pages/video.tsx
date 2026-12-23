@@ -7,6 +7,7 @@ import { act, deleteVideo, go, goBack, moveVideo, openOverlay, patchVideo, useIn
 import { formatMoment } from "@/domain/dates";
 import { formatCompact, latest } from "@/domain/numbers";
 import { STAGE_LABEL, STAGES, type Format, type Video } from "@/domain/types";
+import { VideoFiles } from "@/pages/files";
 import { ScriptEditor } from "@/pages/script-editor";
 import { AddTodo, TodoRow } from "@/pages/todos";
 import { ActionMenu, Button, Confirm, Empty, Field, GrowingText, IconButton, PlatformGlyph, Segmented } from "@/ui/kit";
@@ -153,7 +154,7 @@ function VideoWorkspace({ video, language }: { video: Video; language?: string }
       {deleting && (
         <Confirm
           title="Delete this video?"
-          description="Its scripts, posts, numbers and to-dos are deleted too. Files in its folder stay where they are."
+          description="Its scripts, posts, numbers and to-dos are deleted too. Its files stay where they are."
           action="Delete video"
           onClose={() => setDeleting(false)}
           onConfirm={() => {
@@ -248,32 +249,38 @@ function Notes({ video }: { video: Video }) {
 
 function Folder({ video }: { video: Video }) {
   async function choose() {
-    const folder = await act<string | null>("choose_folder", { start: video.folder });
+    const folder = await act<string | null>("choose_folder", {
+      title: "Choose the folder with this video's files",
+      start: video.folder,
+    });
     if (folder) void patchVideo(video.id, { folder });
   }
   return (
     <section>
       <h2 className="mb-2 text-base">Files</h2>
-      {video.folder ? (
-        <div className="flex items-center gap-1">
-          <Button
-            className="min-w-0 flex-1 !justify-start"
-            title={video.folder}
-            onClick={() => void act("open_folder", { path: video.folder })}
-          >
-            <FolderOpen size={16} className="flex-none" />
-            <span className="truncate">{video.folder.split(/[\\/]/).filter(Boolean).at(-1)}</span>
+      <div className="flex flex-wrap gap-2">
+        <VideoFiles video={video} />
+        {video.folder ? (
+          <div className="flex min-w-0 basis-full items-center gap-1">
+            <Button
+              className="min-w-0 flex-1 !justify-start"
+              title={video.folder}
+              onClick={() => void act("open_folder", { path: video.folder })}
+            >
+              <FolderOpen size={16} className="flex-none" />
+              <span className="truncate">{video.folder.split(/[\\/]/).filter(Boolean).at(-1)}</span>
+            </Button>
+            <IconButton label="Choose another folder" onClick={() => void choose()}>
+              <FolderSearch size={17} />
+            </IconButton>
+          </div>
+        ) : (
+          <Button onClick={() => void choose()}>
+            <FolderSearch size={16} />
+            Link a folder
           </Button>
-          <IconButton label="Choose another folder" onClick={() => void choose()}>
-            <FolderSearch size={17} />
-          </IconButton>
-        </div>
-      ) : (
-        <Button onClick={() => void choose()}>
-          <FolderSearch size={16} />
-          Link a folder
-        </Button>
-      )}
+        )}
+      </div>
     </section>
   );
 }

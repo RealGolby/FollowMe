@@ -1,6 +1,6 @@
 [package]
 name = "followme"
-version = "0.3.0"
+version = "0.7.0"
 description = "Personal desktop workspace for planning, scripting and tracking social videos."
 authors = ["Golby"]
 edition = "2024"
@@ -15,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +31,7 @@ keyring = { version = "3", default-features = false, features = ["windows-native
 sha2 = "0.11"
 base64 = "0.23"
 url = "2"
+trash = "5"
 
 [features]
 default = ["custom-protocol"]

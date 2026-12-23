@@ -1,7 +1,7 @@
 {
   "name": "followme",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.7.0",
   "description": "Personal desktop workspace for planning, scripting and tracking social videos.",
   "type": "module",
   "scripts": {

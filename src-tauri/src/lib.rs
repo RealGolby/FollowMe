@@ -1,16 +1,21 @@
 mod commands;
 mod db;
 mod error;
+mod files;
 mod google;
 mod http;
 mod instagram;
 mod models;
 mod platform;
 mod secrets;
+mod signin;
 mod store;
 mod sync;
+mod tiktok;
 mod youtube;
 
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
@@ -22,8 +27,9 @@ use db::Db;
 use google::Google;
 use instagram::Instagram;
 use tauri::Manager;
+use tiktok::TikTok;
 
-/// A test run keeps its data somewhere else and may talk to stand-ins for Google and Meta on this PC.
+/// A test run keeps its data somewhere else and may talk to stand-ins for the platforms on this PC.
 fn test_dir() -> Option<PathBuf> {
     std::env::var_os("FOLLOWME_DATA_DIR").map(PathBuf::from)
 }
@@ -59,6 +65,7 @@ pub fn run() {
             let test = test_dir().is_some();
             app.manage(Google::new(test, test_server("FOLLOWME_GOOGLE_URL")));
             app.manage(Instagram::new(test, test_server("FOLLOWME_META_URL")));
+            app.manage(TikTok::new(test, test_server("FOLLOWME_TIKTOK_URL")));
             app.manage(commands::Syncing::default());
             Ok(())
         })
@@ -86,6 +93,14 @@ pub fn run() {
             commands::open_folder,
             commands::open_data_folder,
             commands::choose_folder,
+            commands::library,
+            commands::add_folder,
+            commands::remove_folder,
+            commands::link_files,
+            commands::rename_file,
+            commands::trash_file,
+            commands::play_file,
+            commands::show_file,
             commands::google_ready,
             commands::google_save_client,
             commands::google_import_client,
@@ -95,6 +110,11 @@ pub fn run() {
             commands::instagram_sign_in,
             commands::instagram_cancel,
             commands::instagram_connect,
+            commands::tiktok_ready,
+            commands::tiktok_save_client,
+            commands::tiktok_sign_in,
+            commands::tiktok_cancel,
+            commands::tiktok_connect,
             commands::sync_channel,
             commands::set_link_project,
             commands::disconnect_channel,

@@ -14,8 +14,8 @@ pub enum AppError {
     /// The sign-in works, but isn't allowed to read this.
     #[error("{0}")]
     Refused(String),
-    #[error("Instagram wants fewer requests for now. Syncing works again within a few hours.")]
-    Busy,
+    #[error("{0} wants fewer requests for now. Syncing works again within a few hours.")]
+    Busy(&'static str),
     #[error("Couldn't reach {0}. Check your internet connection.")]
     Offline(&'static str),
     #[error("YouTube couldn't find that.")]

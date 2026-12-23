@@ -1,36 +1,44 @@
-import { PenLine } from "lucide-react";
+import clsx from "clsx";
+import { ArrowDown, ArrowUp, PenLine } from "lucide-react";
 import { useState } from "react";
 
-import { go, openOverlay, useApp, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { go, openOverlay, useApp, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { addDays, dayKey, formatDay, formatMoment } from "@/domain/dates";
 import {
   followersGained,
   formatChange,
   formatCompact,
   formatNumber,
+  groupBy,
   latest,
   latestFollowers,
+  readSort,
+  sortRows,
   sumKnown,
   viewsGained,
+  type Sort,
 } from "@/domain/numbers";
 import { PLATFORM_LABEL, PLATFORMS, type Platform } from "@/domain/types";
+import { FilterHint, FilterMenu } from "@/ui/filter-menu";
 import { Button, Empty, PlatformGlyph, Segmented } from "@/ui/kit";
 import { TrendChart } from "@/ui/trend-chart";
 import { SyncAll } from "@/ui/sync-status";
 
 type Range = "7" | "28" | "90" | "365";
 const FIRST = 50;
+const SORT_KEY = "numbers-sort";
 
 export function NumbersPage() {
   const { channels, posts, videos, links } = useWorkspace();
-  const { numbersByPost, numbersByChannel, channel, postsByVideo } = useIndex();
+  const { numbersByPost, numbersByChannel, channel } = useIndex();
   const projectId = useApp((s) => s.projectId);
-  const inScope = useInScope();
+  const { postInScope } = useFilter();
   const [range, setRange] = useState<Range>("28");
   const [all, setAll] = useState(false);
+  const [sort, setSort] = useState(() => readSort(localStorage.getItem(SORT_KEY)));
   const from = addDays(dayKey(), -Number(range));
 
-  const posted = posts.filter((p) => p.status === "posted" && inScope(p.videoId));
+  const posted = posts.filter((p) => p.status === "posted" && postInScope(p));
   const totalViews = sumKnown(posted.map((p) => latest(numbersByPost.get(p.id)).views));
   const gained = sumKnown(posted.map((p) => viewsGained(p, numbersByPost.get(p.id), from)));
   const published = posted.filter((p) => p.publishAt!.slice(0, 10) >= from).length;
@@ -41,20 +49,28 @@ export function NumbersPage() {
   const newFollowers = sumKnown(visibleChannels.map((c) => followersGained(numbersByChannel.get(c.id), from)));
 
   const platforms = PLATFORMS.filter((p) => posted.some((x) => channel.get(x.channelId)!.platform === p));
-  const rows = videos
-    .filter((v) => inScope(v.id))
+  const postedByVideo = groupBy(posted, (p) => p.videoId);
+  const found = videos
     .map((v) => {
       const byPlatform = new Map<Platform, number | null>();
+      const uploads = postedByVideo.get(v.id) ?? [];
+      const uploaded = uploads.map((p) => p.publishAt!).sort()[0] ?? "";
       for (const platform of platforms) {
-        const own = (postsByVideo.get(v.id) ?? []).filter(
-          (p) => p.status === "posted" && channel.get(p.channelId)!.platform === platform,
-        );
+        const own = uploads.filter((p) => channel.get(p.channelId)!.platform === platform);
         if (own.length) byPlatform.set(platform, sumKnown(own.map((p) => latest(numbersByPost.get(p.id)).views)));
       }
-      return { video: v, byPlatform, total: sumKnown([...byPlatform.values()]) };
+      return { video: v, uploaded, byPlatform, total: sumKnown([...byPlatform.values()]) };
     })
-    .filter((r) => r.byPlatform.size > 0)
-    .sort((a, b) => (b.total ?? -1) - (a.total ?? -1));
+    .filter((r) => r.byPlatform.size > 0);
+  // The saved platform can be missing here, for example when its channel is hidden.
+  const known = sort.by === "uploaded" || sort.by === "total" || platforms.includes(sort.by);
+  const shown: Sort = known ? sort : { by: "total", down: true };
+  const rows = sortRows(found, shown);
+  function sortBy(by: Sort["by"]) {
+    const next = { by, down: shown.by === by ? !shown.down : true };
+    setSort(next);
+    localStorage.setItem(SORT_KEY, `${by} ${next.down ? "down" : "up"}`);
+  }
   const updated = posted
     .flatMap((p) => numbersByPost.get(p.id) ?? [])
     .reduce((day, r) => (r.day > day ? r.day : day), "");
@@ -65,6 +81,7 @@ export function NumbersPage() {
     <>
       <header className="page-head">
         <h1>Numbers</h1>
+        <FilterMenu />
         <Segmented
           label="Period"
           value={range}
@@ -119,22 +136,26 @@ export function NumbersPage() {
 
       <h2 className="mb-1 text-lg">Views per video</h2>
       {!rows.length ? (
-        <Empty title="No posted videos yet">
-          Mark a post as posted and add its views. You'll see here which platform each video did best on.
-        </Empty>
+        <>
+          <Empty title="No posted videos here">
+            Mark a post as posted and add its views. You'll see here which platform each video did best on.
+          </Empty>
+          <FilterHint />
+        </>
       ) : (
         <table>
           <thead>
             <tr>
               <th>Video</th>
+              <SortHead label="Uploaded" by="uploaded" sort={shown} onSort={sortBy} />
               {platforms.map((p) => (
-                <th key={p}>{PLATFORM_LABEL[p]}</th>
+                <SortHead key={p} label={PLATFORM_LABEL[p]} by={p} sort={shown} onSort={sortBy} />
               ))}
-              <th>Total</th>
+              <SortHead label="Total" by="total" sort={shown} onSort={sortBy} />
             </tr>
           </thead>
           <tbody>
-            {(all ? rows : rows.slice(0, FIRST)).map(({ video, byPlatform, total }) => (
+            {(all ? rows : rows.slice(0, FIRST)).map(({ video, uploaded, byPlatform, total }) => (
               <tr key={video.id}>
                 <td className="w-[36%] max-w-0">
                   <button
@@ -144,6 +165,9 @@ export function NumbersPage() {
                   >
                     {video.title}
                   </button>
+                </td>
+                <td className="whitespace-nowrap text-soft" title={formatMoment(uploaded)}>
+                  {formatDay(uploaded)}
                 </td>
                 {platforms.map((p) => {
                   const views = byPlatform.get(p);
@@ -187,6 +211,34 @@ export function NumbersPage() {
         </p>
       )}
     </>
+  );
+}
+
+/** The first click sorts newest or most first, the next one turns it around. */
+function SortHead({
+  label,
+  by,
+  sort,
+  onSort,
+}: {
+  label: string;
+  by: Sort["by"];
+  sort: Sort;
+  onSort: (by: Sort["by"]) => void;
+}) {
+  const active = sort.by === by;
+  const Arrow = sort.down ? ArrowDown : ArrowUp;
+  return (
+    <th aria-sort={active ? (sort.down ? "descending" : "ascending") : undefined}>
+      <button
+        type="button"
+        className={clsx("inline-flex items-center gap-1 align-top hover:text-ink", active && "text-ink")}
+        onClick={() => onSort(by)}
+      >
+        {active && <Arrow size={13} aria-hidden />}
+        {label}
+      </button>
+    </th>
   );
 }
 

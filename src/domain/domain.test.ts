@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { addDays, daysBetween, formatDay, formatMoment, monthDays, dayKey } from "./dates";
-import { emptyMetrics, followersGained, latest, parseNumber, ticks, viewsGained } from "./numbers";
+import { filterBy } from "./filter";
+import {
+  emptyMetrics,
+  followersGained,
+  groupBy,
+  latest,
+  parseNumber,
+  readSort,
+  sortRows,
+  ticks,
+  viewsGained,
+  type ViewsRow,
+} from "./numbers";
 import {
   countWords,
   formatDuration,
@@ -12,7 +24,8 @@ import {
   withoutNotes,
   written,
 } from "./script";
-import type { Channel, Post, PostNumbers, Project, Video, Link } from "./types";
+import type { Channel, Link, Post, PostNumbers, Project, Video, VideoFile } from "./types";
+import { baseName, fileName, formatLength, formatSize, suggestVideos, withoutHashtags } from "./files";
 import { isDue, suggestProject } from "./links";
 
 const row = (day: string, values: Partial<PostNumbers>): PostNumbers => ({
@@ -67,6 +80,80 @@ describe("scripts", () => {
   it("goes from text to scenes and back without losing a word", () => {
     const text = "První řádek\ndruhý (strih)\n\nDalší scéna";
     expect(written({ text: "", scenes: splitScenes(text) })).toBe(text);
+  });
+});
+
+describe("files", () => {
+  const file = (name: string, modified: string, videoId: string | null = null) =>
+    ({ path: `C:\\Videos\\${name}`, size: 1, modified, videoId }) as VideoFile;
+  const video = (id: string) => ({ id }) as Video;
+  const upload = (videoId: string, publishAt: string, status = "posted") => ({ videoId, publishAt, status }) as Post;
+
+  it("suggests the upload that came right after a file was finished", () => {
+    const files = [
+      file("News.mp4", "2026-11-15T03:51:10"),
+      file("Timeline 1.mp4", "2026-11-15T03:24:00"),
+      file("Test.mp4", "2026-11-11T13:54:00"),
+      file("Shorts9.mp4", "2026-12-22T01:47:30"),
+      file("Same minute.mp4", "2026-12-01T10:00:59"),
+      file("Known.mp4", "2026-12-05T10:00:00", "known"),
+      file("Known again.mp4", "2026-12-05T10:01:00"),
+    ];
+    const posts = [
+      upload("news", "2026-11-15T09:00"),
+      upload("turrets", "2026-12-22T01:52"),
+      // The same video on a second platform a day later doesn't matter.
+      upload("turrets", "2026-12-23T12:00"),
+      upload("quick", "2026-12-01T10:00"),
+      upload("known", "2026-12-05T10:05"),
+      upload("later", "2026-11-11T14:00", "planned"),
+    ];
+    const found = suggestVideos(files, posts, ["news", "turrets", "quick", "known", "later"].map(video));
+    expect([...found].map(([path, id]) => [fileName(path), id]).sort()).toEqual([
+      ["News.mp4", "news"],
+      ["Same minute.mp4", "quick"],
+      ["Shorts9.mp4", "turrets"],
+    ]);
+  });
+
+  it("shows names, sizes and lengths", () => {
+    expect(withoutHashtags("Toto je nejlepší update 🍄#czsk #minecraft  #mc")).toBe("Toto je nejlepší update 🍄");
+    expect(withoutHashtags("#shorts")).toBe("#shorts");
+    expect(baseName("C:\\a.b\\Hrad v1.2.mp4")).toBe("Hrad v1.2");
+    expect([formatSize(1_786_100_000), formatSize(48_100_000), formatSize(3_000_000)]).toEqual(["1.7 GB", "46 MB", "2.9 MB"]);
+    expect([formatLength(41.4), formatLength(59.6), formatLength(3725)]).toEqual(["0:41", "1:00", "1:02:05"]);
+  });
+});
+
+describe("filter", () => {
+  const byId = <T extends { id: string }>(items: Partial<T>[]) => new Map(items.map((i) => [i.id!, i as T]));
+  const video = byId<Video>([
+    { id: "czech", projectId: "main", format: "short" },
+    { id: "english", projectId: "english", format: "short" },
+    { id: "both", projectId: "main", format: "long" },
+    { id: "idea", projectId: "english", format: "long" },
+    { id: "old", projectId: "main", format: "short", archived: true },
+  ]);
+  const on = (videoId: string, channelId: string) => ({ videoId, channelId }) as Post;
+  const posts = [on("czech", "cz"), on("english", "en"), on("both", "cz"), on("both", "en")];
+  const shown = (hidden: string[], projectId: string | null = null, format: "all" | "short" | "long" = "all") => {
+    const hide = (id: string) => ({ id, archived: hidden.includes(id) });
+    const postsByVideo = groupBy(posts, (p) => p.videoId);
+    const index = { video, project: byId<Project>(["main", "english"].map(hide)), channel: byId<Channel>(["cz", "en"].map(hide)), postsByVideo };
+    const { inScope, postInScope } = filterBy(index, { projectId, format });
+    return [[...video.keys()].filter(inScope).join(), posts.filter(postInScope).map((p) => `${p.videoId}/${p.channelId}`).join(), inScope(null)];
+  };
+
+  it("hides a channel with its posts, but not a video that is also elsewhere", () => {
+    expect(shown([])).toEqual(["czech,english,both,idea", "czech/cz,english/en,both/cz,both/en", true]);
+    expect(shown(["en"])).toEqual(["czech,both,idea", "czech/cz,both/cz", true]);
+    expect(shown(["english"])).toEqual(["czech,both", "czech/cz,both/cz,both/en", true]);
+    expect(shown(["en", "english"])).toEqual(["czech,both", "czech/cz,both/cz", true]);
+  });
+
+  it("combines with the project in the sidebar and the format", () => {
+    expect(shown(["en"], "main", "long")).toEqual(["both", "both/cz", false]);
+    expect(shown([], null, "short")).toEqual(["czech,english", "czech/cz,english/en", false]);
   });
 });
 
@@ -172,5 +259,29 @@ describe("YouTube", () => {
     expect(channels.slice(1).map((c) => suggestProject(c, none))).toEqual(["p0", "p1", "p1"]);
     expect(suggestProject(channels[1]!, { ...none, posts: [{ videoId: "v", channelId: "c1" } as Post] })).toBe("p2");
     expect(suggestProject(channels[1]!, { ...none, projects: [] })).toBeNull();
+  });
+});
+
+describe("sorting the table of views", () => {
+  const row = (uploaded: string, total: number | null, tiktok?: number | null): ViewsRow => ({
+    uploaded,
+    total,
+    byPlatform: new Map(tiktok === undefined ? [] : [["tiktok", tiktok]]),
+  });
+  const rows = [
+    row("2026-10-18T23:41", 900, 5),
+    row("2026-12-22T01:52", 20),
+    row("2025-03-08T14:18", null, null),
+    row("2026-12-22T09:00", 900, 70),
+  ];
+  const order = (text: string | null) => sortRows(rows, readSort(text)).map((r) => rows.indexOf(r)).join("");
+
+  it("sorts both ways and keeps videos without a value at the end", () => {
+    expect([order("uploaded down"), order("uploaded up")]).toEqual(["3102", "2013"]);
+    expect([order("total down"), order("total up")]).toEqual(["3012", "1302"]);
+    expect([order("tiktok down"), order("tiktok up")]).toEqual(["3012", "0312"]);
+  });
+  it("starts with the most views and ignores a choice it doesn't know", () => {
+    expect([null, "", "nonsense down"].map(readSort)).toEqual(Array(3).fill({ by: "total", down: true }));
   });
 });

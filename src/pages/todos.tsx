@@ -3,14 +3,15 @@ import { CalendarDays, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { draftTodo } from "@/app/drafts";
-import { deleteTodo, go, saveTodo, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { deleteTodo, go, saveTodo, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { dayKey, formatDay, timeKey } from "@/domain/dates";
 import type { Todo } from "@/domain/types";
+import { FilterHint, FilterMenu } from "@/ui/filter-menu";
 import { Button, Empty, IconButton, Tick } from "@/ui/kit";
 
 export function TodosPage() {
   const { todos } = useWorkspace();
-  const inScope = useInScope();
+  const { inScope } = useFilter();
   const [showDone, setShowDone] = useState(false);
   const today = dayKey();
   const mine = todos.filter((t) => inScope(t.videoId));
@@ -26,11 +27,13 @@ export function TodosPage() {
     <div className="max-w-[900px]">
       <header className="page-head">
         <h1>To-dos</h1>
+        <FilterMenu />
       </header>
       <AddTodo videoId={null} withDate />
       {!open.length && (
         <Empty title="Nothing left to do">Add one above, or inside a video to keep it with that video.</Empty>
       )}
+      {!open.length && todos.some((t) => !t.doneAt && !inScope(t.videoId)) && <FilterHint />}
       {groups.map(
         ([label, items]) =>
           items.length > 0 && (

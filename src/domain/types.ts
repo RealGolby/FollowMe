@@ -114,6 +114,21 @@ export interface ChannelNumbers {
   followers: number;
 }
 
+/** A finished video in one of the folders on this PC. */
+export interface VideoFile {
+  path: string;
+  size: number;
+  modified: string;
+  videoId: string | null;
+}
+
+export interface Library {
+  /** `found` is false while a drive is unplugged, for example. */
+  folders: { path: string; found: boolean }[];
+  /** Newest first. */
+  files: VideoFile[];
+}
+
 export interface Workspace {
   dataDir: string;
   projects: Project[];
@@ -153,7 +168,7 @@ export const PLATFORM_LABEL: Record<Platform, string> = {
 };
 
 /** Platforms that fill in their own posts and numbers once a channel is connected. */
-export const CONNECTABLE: Platform[] = ["youtube", "instagram"];
+export const CONNECTABLE: Platform[] = ["youtube", "tiktok", "instagram"];
 
 export const FORMAT_LABEL: Record<Format, string> = { short: "Short", long: "Long" };
 

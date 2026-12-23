@@ -2,10 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { create } from "zustand";
 
+import { filterBy, type Filter } from "@/domain/filter";
 import { groupBy } from "@/domain/numbers";
 import type {
   Channel,
   ChannelNumbers,
+  Library,
   Post,
   PostNumbers,
   Project,
@@ -17,7 +19,7 @@ import type {
 } from "@/domain/types";
 
 export type View =
-  | { name: "today" | "videos" | "scripts" | "todos" | "calendar" | "numbers" | "settings" }
+  | { name: "today" | "videos" | "scripts" | "todos" | "calendar" | "numbers" | "files" | "settings" }
   | { name: "posts"; channelId?: string }
   | { name: "video"; id: string; language?: string };
 
@@ -28,7 +30,7 @@ type Overlay =
   /** `live` opens a planned post already switched to Posted. */
   | { name: "post"; post: Post; isNew: boolean; live?: boolean }
   | { name: "numbers" }
-  /** `setup` starts with the registration at Google. */
+  /** `setup` starts with the registration at the platform. */
   | { name: "connect"; channelId: string; setup?: boolean }
   | null;
 
@@ -39,9 +41,13 @@ interface State {
   back: View[];
   /** Limits every page to one project. */
   projectId: string | null;
+  /** Limits every page to Shorts or long videos. */
+  format: Filter["format"];
   overlay: Overlay;
   /** Channels being synced right now. */
   syncing: string[];
+  /** Read from the disk, not from the workspace. */
+  library: Library | null;
 }
 
 export const useApp = create<State>(() => ({
@@ -50,8 +56,10 @@ export const useApp = create<State>(() => ({
   view: { name: "today" },
   back: [],
   projectId: null,
+  format: "all",
   overlay: null,
   syncing: [],
+  library: null,
 }));
 
 /** Only for components that render after the workspace has loaded. */
@@ -71,6 +79,7 @@ export function goBack() {
   useApp.setState({ view: back.at(-1) ?? { name: "videos" }, back: back.slice(0, -1) });
 }
 export const scopeTo = (projectId: string | null) => useApp.setState({ projectId });
+export const setFormat = (format: Filter["format"]) => useApp.setState({ format });
 export const openOverlay = (overlay: Overlay) => useApp.setState({ overlay });
 export const closeOverlay = () => useApp.setState({ overlay: null });
 
@@ -129,6 +138,18 @@ export const deleteProject = (id: string) => {
 };
 export const saveChannel = (channel: Channel) =>
   write("save_channel", { channel }, { channels: upsert(workspace().channels, channel) });
+/** Hiding is saved, and it only changes what is shown: a hidden channel still syncs. */
+export function toggleProject(project: Project) {
+  if (useApp.getState().projectId === project.id) scopeTo(null);
+  return saveProject({ ...project, archived: !project.archived });
+}
+export const toggleChannel = (channel: Channel) => saveChannel({ ...channel, archived: !channel.archived });
+export function showEverything() {
+  const { projects, channels } = workspace();
+  setFormat("all");
+  projects.filter((p) => p.archived).forEach((p) => void toggleProject(p));
+  channels.filter((c) => c.archived).forEach((c) => void toggleChannel(c));
+}
 export const deleteChannel = (id: string) => write("delete_channel", { id });
 
 export const saveVideo = (video: Video) =>
@@ -207,13 +228,9 @@ export function useIndex() {
   return indexed.index;
 }
 
-/** True for videos in the chosen project. Archived videos only show up where they are asked for. */
-export function useInScope() {
+/** What the filter and the sidebar leave visible. Archived videos only show up where they are asked for. */
+export function useFilter() {
   const projectId = useApp((s) => s.projectId);
-  const { video } = useIndex();
-  return (videoId: string | null) => {
-    if (!videoId) return projectId === null;
-    const found = video.get(videoId);
-    return !!found && !found.archived && (projectId === null || found.projectId === projectId);
-  };
+  const format = useApp((s) => s.format);
+  return filterBy(useIndex(), { projectId, format });
 }

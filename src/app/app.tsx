@@ -4,6 +4,7 @@ import {
   CalendarDays,
   ChartNoAxesColumn,
   Clapperboard,
+  Film,
   House,
   ListTodo,
   Minus,
@@ -19,13 +20,16 @@ import {
 import { useEffect, type CSSProperties } from "react";
 
 import { flushAutosaves } from "@/app/autosave";
+import { loadLibrary } from "@/app/files";
 import { go, load, openOverlay, scopeTo, settled, useApp, useIndex, useWorkspace, type View } from "@/app/store";
 import { syncDue } from "@/app/sync";
+import { filterBy } from "@/domain/filter";
 import { formatCompact, latestFollowers } from "@/domain/numbers";
 import { languageName, PLATFORM_LABEL } from "@/domain/types";
 import { CalendarPage } from "@/pages/calendar";
 import { ConnectDialog } from "@/pages/connect-dialog";
 import { CreateDialog } from "@/pages/create-dialog";
+import { FilesPage } from "@/pages/files";
 import { NumbersDialog } from "@/pages/numbers-dialog";
 import { NumbersPage } from "@/pages/numbers";
 import { PostDialog } from "@/pages/post-dialog";
@@ -48,6 +52,7 @@ const TABS: [Tab, string, LucideIcon][] = [
   ["todos", "To-dos", ListTodo],
   ["calendar", "Calendar", CalendarDays],
   ["numbers", "Numbers", ChartNoAxesColumn],
+  ["files", "Files", Film],
 ];
 
 export function App() {
@@ -139,6 +144,13 @@ function Workspace() {
     const timer = window.setInterval(syncDue, 5 * 60_000);
     return () => window.clearInterval(timer);
   }, []);
+  // Coming back from Explorer or an export, the files are up to date.
+  useEffect(() => {
+    void loadLibrary();
+    const update = () => void loadLibrary();
+    window.addEventListener("focus", update);
+    return () => window.removeEventListener("focus", update);
+  }, []);
   return (
     <>
       <Ambient />
@@ -215,6 +227,8 @@ function Page({ view }: { view: View }) {
       return <CalendarPage />;
     case "numbers":
       return <NumbersPage />;
+    case "files":
+      return <FilesPage />;
     case "settings":
       return <SettingsPage />;
   }
@@ -223,8 +237,9 @@ function Page({ view }: { view: View }) {
 function Rail() {
   const ws = useWorkspace();
   const { numbersByChannel, links } = useIndex();
-  const { view, projectId } = useApp();
-  const active = ws.videos.filter((v) => !v.archived && v.stage !== "posted");
+  const { view, projectId, format } = useApp();
+  const { inScope } = filterBy(useIndex(), { projectId: null, format });
+  const active = ws.videos.filter((v) => inScope(v.id) && v.stage !== "posted");
 
   function choose(id: string | null) {
     scopeTo(id);

@@ -1,4 +1,5 @@
 // Commands run off the main thread, so the window never waits for the disk or a dialog.
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -7,12 +8,15 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::db::Db;
 use crate::error::{AppError, Result, invalid};
-use crate::google::{Google, Pending};
+use crate::files::{FileLink, Library};
+use crate::google::Google;
 use crate::instagram::Instagram;
 use crate::models::*;
 use crate::platform::Account;
+use crate::signin::{BrowserSignIn, Pending, Tokens};
 use crate::store::web_link;
 use crate::sync::SyncResult;
+use crate::tiktok::TikTok;
 use crate::youtube;
 
 type Database<'a> = State<'a, Db>;
@@ -138,12 +142,65 @@ pub fn open_data_folder(db: Database) -> Result<()> {
 }
 
 #[tauri::command(async)]
-pub fn choose_folder(start: String) -> Option<String> {
-    let mut dialog = rfd::FileDialog::new().set_title("Choose the folder with this video's files");
+pub fn choose_folder(app: AppHandle, title: String, start: String) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
     if Path::new(&start).is_dir() {
         dialog = dialog.set_directory(start);
+    } else if let Ok(videos) = app.path().video_dir() {
+        dialog = dialog.set_directory(videos);
     }
     dialog.pick_folder().map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Also lets the window play videos from these folders, and from nowhere else.
+#[tauri::command(async)]
+pub fn library(app: AppHandle, db: Database) -> Result<Library> {
+    let library = db.library()?;
+    for folder in &library.folders {
+        if let Err(error) = app.asset_protocol_scope().allow_directory(&folder.path, true) {
+            eprintln!("Videos in {} can't be shown: {error}", folder.path);
+        }
+    }
+    Ok(library)
+}
+
+#[tauri::command(async)]
+pub fn add_folder(db: Database, path: String) -> Result<()> {
+    db.add_folder(&path)
+}
+
+#[tauri::command(async)]
+pub fn remove_folder(db: Database, path: String) -> Result<()> {
+    db.remove_folder(&path)
+}
+
+#[tauri::command(async)]
+pub fn link_files(db: Database, links: Vec<FileLink>) -> Result<()> {
+    db.link_files(&links)
+}
+
+#[tauri::command(async)]
+pub fn rename_file(db: Database, path: String, name: String) -> Result<()> {
+    db.rename_file(&path, &name)
+}
+
+#[tauri::command(async)]
+pub fn trash_file(db: Database, path: String) -> Result<()> {
+    db.trash_file(&path)
+}
+
+/// Opens it in the player Windows uses for videos.
+#[tauri::command(async)]
+pub fn play_file(db: Database, path: String) -> Result<()> {
+    Ok(open::that_detached(db.library_file(&path)?)?)
+}
+
+#[tauri::command(async)]
+pub fn show_file(db: Database, path: String) -> Result<()> {
+    let file = db.library_file(&path)?;
+    // Explorer wants the quotes inside the argument. A Windows path can't contain any itself.
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file.display())).spawn()?;
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -186,51 +243,98 @@ impl Syncing {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignedIn {
-    /// What the user can pick from. Google asks on its own page, so there it is always one.
+    /// What the user can pick from. Google and TikTok ask on their own page, so there it is always one.
     accounts: Vec<Account>,
     /// Already connected before, so there is nothing left to confirm.
     again: bool,
 }
 
+/// Keeps a finished sign-in: at once when the account was connected before, else until the user confirms it.
+fn keep_sign_in(
+    app: &AppHandle, browser: &BrowserSignIn, channel_id: String, tokens: Tokens, account: Account,
+    save: impl FnOnce(&str, &str) -> Result<()>,
+) -> Result<SignedIn> {
+    let db = app.state::<Db>();
+    let again = db.check_account(&channel_id, &account)?;
+    let Some(refresh_token) = tokens.refresh else {
+        return invalid("You weren't kept signed in. Try again.");
+    };
+    if again {
+        // A sync that is still running could put its own older token back.
+        let syncing = app.state::<Syncing>();
+        let _guard = syncing.one_at_a_time()?;
+        save(&channel_id, &refresh_token)?;
+        db.signed_in_again(&channel_id)?;
+    } else {
+        browser.remember(Pending { channel_id, refresh_token, account: account.clone() })?;
+    }
+    Ok(SignedIn { accounts: vec![account], again })
+}
+
+/// Connects the account the user has just confirmed.
+fn connect(
+    db: &Db, browser: &BrowserSignIn, channel_id: &str, project_id: Option<&str>, save: impl FnOnce(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let pending = browser.confirmed(channel_id)?;
+    db.backup("before-import")?;
+    save(channel_id, &pending.refresh_token)?;
+    db.link_account(channel_id, &pending.account, project_id)
+}
+
 #[tauri::command]
 pub async fn youtube_sign_in(app: AppHandle, channel_id: String, link: Pipe<String>) -> Result<SignedIn> {
     in_background(move || {
-        let (db, google) = (app.state::<Db>(), app.state::<Google>());
+        let google = app.state::<Google>();
         let tokens = google.sign_in(|url| {
             let _ = link.send(url.to_string());
         })?;
         let account = youtube::channel(&google, &tokens.access)?.account;
-        let again = db.check_account(&channel_id, &account)?;
-        let Some(refresh_token) = tokens.refresh else {
-            return invalid("Google didn't keep you signed in. Try again.");
-        };
-        if again {
-            google.save_token(&channel_id, &refresh_token)?;
-            db.signed_in_again(&channel_id)?;
-        } else {
-            let mut pending = google.pending.lock().map_err(|_| AppError::LockPoisoned)?;
-            *pending = Some(Pending { channel_id, refresh_token, account: account.clone() });
-        }
-        Ok(SignedIn { accounts: vec![account], again })
+        keep_sign_in(&app, &google.browser, channel_id, tokens, account, |id, token| google.save_token(id, token))
     })
     .await
 }
 
 #[tauri::command(async)]
 pub fn youtube_cancel(google: State<Google>) {
-    google.cancel();
+    google.browser.cancel();
 }
 
-/// Connects the channel the user has just confirmed.
 #[tauri::command(async)]
 pub fn youtube_connect(db: Database, google: State<Google>, channel_id: String, project_id: Option<String>) -> Result<()> {
-    let pending = google.pending.lock().map_err(|_| AppError::LockPoisoned)?.take();
-    let Some(pending) = pending.filter(|p| p.channel_id == channel_id) else {
-        return invalid("Sign in with Google again.");
-    };
-    db.backup("before-import")?;
-    google.save_token(&channel_id, &pending.refresh_token)?;
-    db.link_account(&channel_id, &pending.account, project_id.as_deref())
+    connect(&db, &google.browser, &channel_id, project_id.as_deref(), |id, token| google.save_token(id, token))
+}
+
+#[tauri::command(async)]
+pub fn tiktok_ready(tiktok: State<TikTok>) -> Result<bool> {
+    tiktok.has_client()
+}
+
+#[tauri::command(async)]
+pub fn tiktok_save_client(tiktok: State<TikTok>, key: String, secret: String) -> Result<()> {
+    tiktok.save_client(&key, &secret)
+}
+
+#[tauri::command]
+pub async fn tiktok_sign_in(app: AppHandle, channel_id: String, link: Pipe<String>) -> Result<SignedIn> {
+    in_background(move || {
+        let tiktok = app.state::<TikTok>();
+        let tokens = tiktok.sign_in(|url| {
+            let _ = link.send(url.to_string());
+        })?;
+        let account = tiktok.account(&tokens.access)?;
+        keep_sign_in(&app, &tiktok.browser, channel_id, tokens, account, |id, token| tiktok.save_token(id, token))
+    })
+    .await
+}
+
+#[tauri::command(async)]
+pub fn tiktok_cancel(tiktok: State<TikTok>) {
+    tiktok.browser.cancel();
+}
+
+#[tauri::command(async)]
+pub fn tiktok_connect(db: Database, tiktok: State<TikTok>, channel_id: String, project_id: Option<String>) -> Result<()> {
+    connect(&db, &tiktok.browser, &channel_id, project_id.as_deref(), |id, token| tiktok.save_token(id, token))
 }
 
 /// Reads which accounts a token from Meta opens. The user picks one of them next.
@@ -280,11 +384,16 @@ pub async fn sync_channel(app: AppHandle, channel_id: String) -> Result<SyncResu
         let (db, syncing) = (app.state::<Db>(), app.state::<Syncing>());
         let _guard = syncing.one_at_a_time()?;
         let link = db.linked(&channel_id)?;
-        let fetched = if link.platform == "instagram" {
-            app.state::<Instagram>().fetch(&channel_id, &link)
-        } else {
-            let google = app.state::<Google>();
-            google.access(&channel_id).and_then(|access| youtube::fetch(&google, &access, &link.known, link.first))
+        let fetched = match link.platform.as_str() {
+            "instagram" => app.state::<Instagram>().fetch(&channel_id, &link),
+            "tiktok" => {
+                let tiktok = app.state::<TikTok>();
+                tiktok.access(&channel_id).and_then(|access| tiktok.fetch(&access))
+            }
+            _ => {
+                let google = app.state::<Google>();
+                google.access(&channel_id).and_then(|access| youtube::fetch(&google, &access, &link.known, link.first))
+            }
         };
         let synced = fetched.and_then(|fetched| db.apply(&channel_id, &fetched));
         if let Err(error) = &synced {
@@ -305,10 +414,10 @@ pub async fn disconnect_channel(app: AppHandle, channel_id: String) -> Result<()
     in_background(move || {
         let (db, syncing) = (app.state::<Db>(), app.state::<Syncing>());
         let _guard = syncing.one_at_a_time()?;
-        if db.linked(&channel_id)?.platform == "instagram" {
-            app.state::<Instagram>().delete_token(&channel_id)?;
-        } else {
-            app.state::<Google>().revoke(&channel_id)?;
+        match db.linked(&channel_id)?.platform.as_str() {
+            "instagram" => app.state::<Instagram>().delete_token(&channel_id)?,
+            "tiktok" => app.state::<TikTok>().revoke(&channel_id)?,
+            _ => app.state::<Google>().revoke(&channel_id)?,
         }
         db.unlink_account(&channel_id)
     })

@@ -1,28 +1,32 @@
 import { Copy, ExternalLink } from "lucide-react";
 import { useState } from "react";
 
-import { act, copyText, go, openOverlay, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { act, copyText, go, openOverlay, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { dayKey, formatMoment, timeKey } from "@/domain/dates";
 import { formatCompact, latest } from "@/domain/numbers";
 import { PLATFORM_LABEL, PLATFORMS, type Platform, type Post } from "@/domain/types";
+import { FilterHint, FilterMenu } from "@/ui/filter-menu";
 import { Button, Empty, IconButton, PlatformGlyph, ProjectChip, Segmented } from "@/ui/kit";
 import { SyncStatus } from "@/ui/sync-status";
 
 const FIRST = 60;
 
-export function PostsPage({ channelId }: { channelId?: string }) {
+export function PostsPage({ channelId: wanted }: { channelId?: string }) {
   const { posts, channels } = useWorkspace();
   const { video, channel } = useIndex();
-  const inScope = useInScope();
+  const { postInScope } = useFilter();
   const [query, setQuery] = useState("");
   const [platform, setPlatform] = useState<Platform | "all">("all");
-  const selected = channelId ? channel.get(channelId) : undefined;
+  // A channel hidden while its page is open gives way to all posts.
+  const found = channel.get(wanted ?? "");
+  const selected = found?.archived ? undefined : found;
+  const channelId = selected?.id;
   const used = PLATFORMS.filter((p) => channels.some((c) => c.platform === p && !c.archived));
 
   const needle = query.trim().toLowerCase();
   const shown = posts.filter(
     (p) =>
-      inScope(p.videoId) &&
+      postInScope(p) &&
       (!channelId || p.channelId === channelId) &&
       (channelId || platform === "all" || channel.get(p.channelId)?.platform === platform) &&
       `${p.title} ${p.caption} ${video.get(p.videoId)?.title}`.toLowerCase().includes(needle),
@@ -34,6 +38,7 @@ export function PostsPage({ channelId }: { channelId?: string }) {
       <header className="page-head">
         {selected && <PlatformGlyph platform={selected.platform} size={40} />}
         <h1>{selected?.name ?? "Posts"}</h1>
+        <FilterMenu />
         {selected && <SyncStatus channel={selected} />}
         {selected?.url && (
           <Button onClick={() => void act("open_url", { url: selected.url })}>
@@ -70,6 +75,7 @@ export function PostsPage({ channelId }: { channelId?: string }) {
           {needle ? "Try fewer words." : "Open a video and pick a channel under Posts to plan its first one."}
         </Empty>
       )}
+      {!shown.length && posts.some((p) => (!channelId || p.channelId === channelId) && !postInScope(p)) && <FilterHint />}
       {planned.length > 0 && <PostList title="Planned" posts={planned} />}
       {posted.length > 0 && <PostList title="Posted" posts={posted} />}
     </>

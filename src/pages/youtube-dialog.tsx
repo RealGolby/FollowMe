@@ -1,175 +1,43 @@
-import { Channel as Pipe, invoke } from "@tauri-apps/api/core";
-import { Copy, FileKey2, LoaderCircle } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { FileKey2 } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { act, closeOverlay, copyText, errorText } from "@/app/store";
-import { syncChannels } from "@/app/sync";
+import { act, closeOverlay, errorText } from "@/app/store";
 import type { Channel } from "@/domain/types";
-import { ConfirmAccount, WebPage, type Account } from "@/ui/confirm-account";
+import { BrowserSignIn } from "@/ui/browser-sign-in";
+import { WebPage } from "@/ui/confirm-account";
 import { Button, Dialog, Field } from "@/ui/kit";
 
-type Step =
-  { name: "setup" } | { name: "start" } | { name: "waiting"; link?: string } | { name: "confirm"; account: Account };
-
 export function YoutubeDialog({ channel, setup }: { channel: Channel; setup?: boolean }) {
-  const channelId = channel.id;
-  const [step, setStep] = useState<Step | null>(setup ? { name: "setup" } : null);
-  const [error, setError] = useState("");
-  /** Goes up with every new attempt, so the answer to a cancelled one is ignored. */
-  const attempt = useRef(0);
-
-  useEffect(() => {
-    if (setup) return;
-    let open = true;
-    void act<boolean>("google_ready").then((ready) => open && setStep(ready ? { name: "start" } : { name: "setup" }));
-    return () => {
-      open = false;
-    };
-  }, [setup]);
-  // Closing the dialog in any way also ends a sign-in that is still waiting.
-  useEffect(() => {
-    const attempts = attempt;
-    return () => {
-      attempts.current++;
-      void invoke("youtube_cancel").catch(() => undefined);
-    };
-  }, []);
-
-  async function signIn() {
-    const mine = ++attempt.current;
-    setError("");
-    setStep({ name: "waiting" });
-    const link = new Pipe<string>();
-    link.onmessage = (url) => {
-      if (mine === attempt.current) setStep({ name: "waiting", link: url });
-    };
-    try {
-      const { accounts, again } = await invoke<{ accounts: Account[]; again: boolean }>("youtube_sign_in", {
-        channelId,
-        link,
-      });
-      if (mine !== attempt.current) return;
-      if (again) {
-        closeOverlay();
-        void syncChannels([channelId]);
-      } else setStep({ name: "confirm", account: accounts[0]! });
-    } catch (problem) {
-      if (mine !== attempt.current) return;
-      setError(errorText(problem));
-      setStep({ name: "start" });
-    }
-  }
-
-  function cancel() {
-    attempt.current++;
-    void act("youtube_cancel");
-    setStep({ name: "start" });
-  }
-
-  if (!step) return null;
-  if (step.name === "setup")
-    return (
-      <Setup
-        onDone={() => {
-          setError("");
-          setStep({ name: "start" });
-        }}
-      />
-    );
   return (
-    <Dialog title={`Connect ${channel.name}`} width={500} locked onClose={closeOverlay}>
-      {step.name === "start" && (
-        <Start
-          channel={channel}
-          error={error}
-          onSignIn={() => void signIn()}
-          onSetup={() => setStep({ name: "setup" })}
-        />
-      )}
-      {step.name === "waiting" && (
-        <>
-          <p className="flex items-center gap-3 text-base" role="status">
-            <LoaderCircle size={20} className="flex-none animate-spin text-soft" />
-            Finish signing in in your browser
-          </p>
-          <p className="mt-3 text-soft">
-            Are you signed in to this account in another browser? Copy the link and open it there.
-          </p>
-          <div className="mt-6 flex justify-end gap-2">
-            <Button className="mr-auto" disabled={!step.link} onClick={() => void copyText(step.link!, "Link")}>
-              <Copy size={16} />
-              Copy link
-            </Button>
-            <Button onClick={cancel}>Cancel</Button>
-          </div>
-        </>
-      )}
-      {step.name === "confirm" && (
-        <ConfirmAccount
-          channel={channel}
-          accounts={[step.account]}
-          command="youtube_connect"
-          other="Pick another channel"
-          onOther={() => void signIn()}
-        />
-      )}
-    </Dialog>
-  );
-}
-
-function Start({
-  channel,
-  error,
-  onSignIn,
-  onSetup,
-}: {
-  channel: Channel;
-  error: string;
-  onSignIn: () => void;
-  onSetup: () => void;
-}) {
-  return (
-    <>
-      {error && (
-        <p className="selectable mb-4 text-late" role="alert">
-          {error}
+    <BrowserSignIn
+      channel={channel}
+      setup={setup}
+      command="youtube"
+      ready="google_ready"
+      provider="Google"
+      other="Pick another channel"
+      renderSetup={(onDone) => <Setup onDone={onDone} />}
+    >
+      <li>
+        <p>
+          Sign in with {channel.login ? <b>{channel.login}</b> : "the Google account of this channel"}. If Google shows a
+          list of channels, pick this one.
         </p>
-      )}
-      <ol className="steps">
-        <li>
-          <p>
-            {channel.login ? (
-              <>
-                Sign in with <b>{channel.login}</b>. If Google shows a list of channels, pick this one.
-              </>
-            ) : (
-              "Sign in with the Google account of this channel. If Google shows a list of channels, pick this one."
-            )}
-          </p>
-        </li>
-        <li>
-          <p>
-            Google warns that it hasn't verified the app. That's normal, because the app is your own. Press{" "}
-            <b>Continue</b>, or <b>Advanced</b> and then <b>Go to FollowMe</b>.
-          </p>
-        </li>
-        <li>
-          <p>
-            Tick both permissions. They only allow reading, so FollowMe can't post, change or delete anything on
-            YouTube.
-          </p>
-        </li>
-      </ol>
-      <div className="mt-6 flex items-center justify-end gap-2">
-        <Button tone="quiet" className="mr-auto !px-0 hover:!bg-transparent" onClick={onSetup}>
-          Change Google access
-        </Button>
-        <Button tone="primary" onClick={onSignIn}>
-          Sign in with Google
-        </Button>
-      </div>
-    </>
+      </li>
+      <li>
+        <p>
+          Google warns that it hasn't verified the app. That's normal, because the app is your own. Press{" "}
+          <b>Continue</b>, or <b>Advanced</b> and then <b>Go to FollowMe</b>.
+        </p>
+      </li>
+      <li>
+        <p>
+          Tick both permissions. They only allow reading, so FollowMe can't post, change or delete anything on YouTube.
+        </p>
+      </li>
+    </BrowserSignIn>
   );
 }
 

@@ -25,11 +25,17 @@ const WORDS: Partial<Record<Platform, { followers: string; videos: string; impor
     import:
       "Its public and scheduled videos are added to FollowMe. Posts you already have here are matched, not doubled.",
   },
+  tiktok: {
+    followers: "followers",
+    videos: "videos",
+    import:
+      "Its public videos are added to FollowMe. A TikTok with the same title as one of your Shorts becomes a second post of that video.",
+  },
   instagram: {
     followers: "followers",
     videos: "posts",
     import:
-      "Its Reels and other videos are added to FollowMe, photos are not. A Reel that matches a Short from the same weeks becomes a second post of that video.",
+      "Its Reels and other videos are added to FollowMe, photos are not. A Reel with the same title as one of your Shorts becomes a second post of that video.",
   },
 };
 

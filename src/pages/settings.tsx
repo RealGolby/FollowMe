@@ -21,6 +21,8 @@ import {
   openOverlay,
   saveChannel,
   saveProject,
+  toggleChannel,
+  toggleProject,
   useIndex,
   useWorkspace,
   write,
@@ -65,6 +67,18 @@ function SectionHead({ title, children, action }: { title: string; children: str
   );
 }
 
+const ACCESS: Partial<Record<Platform, string>> = {
+  tiktok: "Change TikTok access",
+  instagram: "Use a new token",
+};
+const LEAVING: Partial<Record<Platform, string>> = {
+  youtube:
+    "Syncing stops and Google forgets this sign-in. The numbers that came from YouTube are deleted here, because Google's rules ask for it.",
+  tiktok: "Syncing stops and TikTok forgets this sign-in. The numbers that came from TikTok are deleted here.",
+  instagram:
+    "Syncing stops and FollowMe deletes its token. The numbers that came from Instagram are deleted here.",
+};
+
 function Channels() {
   const { channels } = useWorkspace();
   const { links } = useIndex();
@@ -97,7 +111,8 @@ function Channels() {
           </Button>
         }
       >
-        Everywhere you post. Connected channels bring in their videos and numbers by themselves.
+        Everywhere you post. Connected channels bring in their videos and numbers by themselves. The
+        eye hides a channel and its posts on every page.
       </SectionHead>
       <div className="-mx-3.5">
         {channels.map((c) => (
@@ -117,7 +132,7 @@ function Channels() {
             {!c.archived && <SyncStatus channel={c} small />}
             <IconButton
               label={c.archived ? `Show ${c.name}` : `Hide ${c.name}`}
-              onClick={() => void saveChannel({ ...c, archived: !c.archived })}
+              onClick={() => void toggleChannel(c)}
             >
               {c.archived ? <EyeOff size={17} /> : <Eye size={17} />}
             </IconButton>
@@ -133,7 +148,7 @@ function Channels() {
                 }
                 entries={[
                   {
-                    label: c.platform === "instagram" ? "Use a new token" : "Change Google access",
+                    label: ACCESS[c.platform] ?? "Change Google access",
                     icon: KeyRound,
                     onSelect: () => openOverlay({ name: "connect", channelId: c.id, setup: true }),
                   },
@@ -148,9 +163,7 @@ function Channels() {
         <Confirm
           title={`Disconnect ${leaving.name}?`}
           description={
-            leaving.platform === "instagram"
-              ? "Syncing stops and FollowMe deletes its token. The numbers that came from Instagram are deleted here. Your videos, scripts and posts stay."
-              : "Syncing stops and Google forgets this sign-in. The numbers that came from YouTube are deleted here, because Google's rules ask for it. Your videos, scripts and posts stay."
+            `${LEAVING[leaving.platform]} Your videos, scripts and posts stay.`
           }
           action="Disconnect"
           onClose={() => setLeaving(null)}
@@ -361,7 +374,7 @@ function ProjectRow({ project, videos, onDelete }: { project: Project; videos: n
       </span>
       <IconButton
         label={project.archived ? `Show ${project.name}` : `Hide ${project.name}`}
-        onClick={() => void saveProject({ ...project, archived: !project.archived })}
+        onClick={() => void toggleProject(project)}
       >
         {project.archived ? <EyeOff size={17} /> : <Eye size={17} />}
       </IconButton>

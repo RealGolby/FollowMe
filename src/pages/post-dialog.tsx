@@ -35,6 +35,7 @@ const LABELS: Record<keyof Metrics, string> = {
 const FILLED_IN: Partial<Record<Platform, string>> = {
   youtube:
     "YouTube fills these in. Only the click rate is up to you, because Google doesn't share it with apps like this one.",
+  tiktok: "TikTok fills in views, likes, comments and shares. It doesn't share the others with apps like this one.",
   instagram:
     "Instagram fills in views, likes, comments, shares, saves and watch time. It doesn't share the others for Reels.",
 };

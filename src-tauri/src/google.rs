@@ -1,12 +1,5 @@
 //! Google sign-in for a desktop app: the browser, a one-time local address and PKCE.
 //! https://developers.google.com/identity/protocols/oauth2/native-app
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
-
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -17,15 +10,14 @@ use url::Url;
 
 use crate::error::{AppError, Result, invalid};
 use crate::http::{agent, read};
-use crate::platform::Account;
 use crate::secrets::Secrets;
+use crate::signin::{Answer, BrowserSignIn, Request, Tokens};
 
 const NAME: &str = "Google";
 const CLIENT_KEY: &str = "google-client";
 /// Read-only on purpose. FollowMe can't change anything on a channel.
 const SCOPES: [&str; 2] =
     ["https://www.googleapis.com/auth/youtube.readonly", "https://www.googleapis.com/auth/yt-analytics.readonly"];
-const SIGN_IN_TIME: Duration = Duration::from_secs(300);
 
 #[derive(Serialize, Deserialize)]
 struct Client {
@@ -41,26 +33,11 @@ struct Urls {
     reports: String,
 }
 
-/// Signed in, but not connected until the user has confirmed that it is the right channel.
-pub struct Pending {
-    pub channel_id: String,
-    pub refresh_token: String,
-    pub account: Account,
-}
-
 pub struct Google {
     agent: Agent,
     urls: Urls,
-    test: bool,
     secrets: Secrets,
-    /// Counts sign-ins. A newer one, or a cancel, ends the one before it.
-    attempt: AtomicU64,
-    pub pending: Mutex<Option<Pending>>,
-}
-
-pub struct Tokens {
-    pub access: String,
-    pub refresh: Option<String>,
+    pub browser: BrowserSignIn,
 }
 
 impl Google {
@@ -85,10 +62,8 @@ impl Google {
         Self {
             agent: agent(test_server.is_some()),
             urls,
-            test: test_server.is_some(),
             secrets: Secrets::new(test),
-            attempt: AtomicU64::new(0),
-            pending: Mutex::new(None),
+            browser: BrowserSignIn::new(NAME, "/", test_server.is_some()),
         }
     }
 
@@ -136,80 +111,38 @@ impl Google {
         self.secrets.delete(&format!("youtube:{channel_id}"))
     }
 
-    pub fn cancel(&self) {
-        self.attempt.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut pending) = self.pending.lock() {
-            *pending = None;
-        }
-    }
-
-    /// Opens Google's page in the browser and waits until the user is done there.
     pub fn sign_in(&self, show_link: impl FnOnce(&str)) -> Result<Tokens> {
         let client = self.client()?;
-        self.cancel();
-        let attempt = self.attempt.load(Ordering::SeqCst);
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
-        let random = || uuid::Uuid::new_v4().simple().to_string();
-        let state = random();
-        let verifier = random() + &random();
-        let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let link = Url::parse_with_params(
-            &self.urls.auth,
-            [
+        let link = |request: &Request| {
+            let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(request.verifier.as_bytes()));
+            let query = [
                 ("client_id", client.id.as_str()),
-                ("redirect_uri", &redirect),
+                ("redirect_uri", &request.redirect),
                 ("response_type", "code"),
                 ("scope", &SCOPES.join(" ")),
                 ("code_challenge", &challenge),
                 ("code_challenge_method", "S256"),
-                ("state", &state),
+                ("state", &request.state),
                 ("access_type", "offline"),
                 // Always asks which account, because the channels belong to different ones.
                 ("prompt", "select_account consent"),
-            ],
-        )
-        .map_err(|error| AppError::Invalid(error.to_string()))?;
-        show_link(link.as_str());
-        if !self.test {
-            open::that_detached(link.as_str())?;
-        }
-        let code = self.wait_for_code(&listener, &state, attempt)?;
+            ];
+            Url::parse_with_params(&self.urls.auth, query).map_err(|error| AppError::Invalid(error.to_string()))
+        };
+        let Answer { code, request } = self.browser.ask(link, show_link)?;
         let answer = self.token(&[
             ("client_id", &client.id),
             ("client_secret", &client.secret),
             ("code", &code),
-            ("code_verifier", &verifier),
+            ("code_verifier", &request.verifier),
             ("grant_type", "authorization_code"),
-            ("redirect_uri", &redirect),
+            ("redirect_uri", &request.redirect),
         ])?;
         let granted: Vec<&str> = answer["scope"].as_str().unwrap_or("").split(' ').collect();
         if SCOPES.iter().any(|scope| !granted.contains(scope)) {
             return invalid("FollowMe needs both YouTube permissions. Tick both boxes on Google's page.");
         }
         tokens(&answer)
-    }
-
-    fn wait_for_code(&self, listener: &TcpListener, state: &str, attempt: u64) -> Result<String> {
-        listener.set_nonblocking(true)?;
-        let deadline = Instant::now() + SIGN_IN_TIME;
-        loop {
-            if self.attempt.load(Ordering::SeqCst) != attempt {
-                return invalid("The sign-in was cancelled.");
-            }
-            if Instant::now() > deadline {
-                return invalid("The sign-in took longer than five minutes. Try again.");
-            }
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if let Some(answer) = read_answer(stream, state) {
-                        return answer;
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
-                Err(error) => return Err(error.into()),
-            }
-        }
     }
 
     /// A fresh short-lived token for one channel.
@@ -290,44 +223,4 @@ fn tokens(answer: &Value) -> Result<Tokens> {
         Some(access) => Ok(Tokens { access, refresh: text("refresh_token") }),
         None => invalid("Google's answer had no sign-in in it. Try again."),
     }
-}
-
-/// None for requests that aren't Google's answer, such as the browser asking for an icon.
-fn read_answer(stream: TcpStream, state: &str) -> Option<Result<String>> {
-    // Windows hands over the listener's non-blocking mode.
-    stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    // The whole request has to be read, or closing the connection could swallow the answer.
-    let mut request = String::new();
-    let mut reader = BufReader::new((&stream).take(65_536));
-    while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).ok()? > 0 {}
-    let target = request.strip_prefix("GET ")?.split(' ').next()?;
-    let url = Url::parse("http://127.0.0.1").ok()?.join(target).ok()?;
-    let value = |key: &str| url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned());
-    if url.path() != "/" || value("state").as_deref() != Some(state) {
-        respond(stream, "404 Not Found", "This page isn't part of the sign-in.");
-        return None;
-    }
-    if let Some(code) = value("code") {
-        respond(stream, "200 OK", "All done. Close this tab and go back to FollowMe.");
-        return Some(Ok(code));
-    }
-    respond(stream, "200 OK", "Nothing was connected. Go back to FollowMe to try again.");
-    Some(match value("error").as_deref() {
-        Some("access_denied") | None => invalid("The sign-in was cancelled on Google's page."),
-        Some(error) => invalid(format!("Google refused the sign-in: {error}")),
-    })
-}
-
-fn respond(mut stream: TcpStream, status: &str, text: &str) {
-    let page = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8><title>FollowMe</title>\
-         <body style=\"margin:0;height:100vh;display:grid;place-items:center;background:#0b0c0e;color:#f5f6f7;\
-         font:600 20px 'Segoe UI',sans-serif\"><p>{text}</p>"
-    );
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        page.len()
-    );
-    let _ = stream.write_all((head + &page).as_bytes());
 }

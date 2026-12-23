@@ -3,10 +3,11 @@ import { Clock, ListTodo, Plus, ScrollText } from "lucide-react";
 import { useState } from "react";
 
 import { draftVideo } from "@/app/drafts";
-import { go, moveVideo, saveVideo, useApp, useIndex, useWorkspace } from "@/app/store";
+import { go, moveVideo, saveVideo, setFormat, useApp, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { dayKey, formatDay } from "@/domain/dates";
 import { formatDuration, scriptWords, seconds } from "@/domain/script";
-import { FORMAT_LABEL, STAGE_LABEL, STAGES, type Format, type Stage, type Video } from "@/domain/types";
+import { FORMAT_LABEL, STAGE_LABEL, STAGES, type Stage, type Video } from "@/domain/types";
+import { FilterMenu } from "@/ui/filter-menu";
 import { Button, IconButton, PlatformGlyph, ProjectChip, Segmented } from "@/ui/kit";
 
 /** Posted grows forever, so it starts with the newest ones. */
@@ -15,18 +16,17 @@ const FIRST_POSTED = 20;
 export function VideosPage() {
   const { videos, projects } = useWorkspace();
   const projectId = useApp((s) => s.projectId);
-  const [format, setFormat] = useState<Format | "all">("all");
+  const format = useApp((s) => s.format);
+  const { matches } = useFilter();
   const [showArchived, setShowArchived] = useState(false);
   const [allPosted, setAllPosted] = useState(false);
   const [adding, setAdding] = useState<Stage | null>(null);
   const [dragged, setDragged] = useState<string | null>(null);
   const [target, setTarget] = useState<{ stage: Stage; before: string | null } | null>(null);
 
-  const inProject = videos.filter((v) => projectId === null || v.projectId === projectId);
-  const archived = inProject.filter((v) => v.archived);
-  const shown = (showArchived ? archived : inProject.filter((v) => !v.archived)).filter(
-    (v) => format === "all" || v.format === format,
-  );
+  const matching = videos.filter(matches);
+  const archived = matching.filter((v) => v.archived);
+  const shown = showArchived ? archived : matching.filter((v) => !v.archived);
 
   function drop() {
     if (dragged && target && target.before !== dragged) void moveVideo(dragged, target.stage, target.before);
@@ -43,6 +43,7 @@ export function VideosPage() {
             {showArchived ? "Back to the board" : `Archived (${archived.length})`}
           </Button>
         )}
+        <FilterMenu />
         <Segmented
           label="Format"
           value={format}

@@ -2,8 +2,9 @@ import clsx from "clsx";
 import { Check, ChevronLeft, ChevronRight, Clapperboard, Plus } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
-import { go, openOverlay, patchVideo, savePost, saveTodo, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { go, openOverlay, patchVideo, savePost, saveTodo, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { dayKey, monthDays, parseDay } from "@/domain/dates";
+import { FilterMenu } from "@/ui/filter-menu";
 import { Button, IconButton, PlatformGlyph } from "@/ui/kit";
 
 interface Event {
@@ -23,7 +24,7 @@ interface Event {
 export function CalendarPage() {
   const { videos, posts, todos } = useWorkspace();
   const { video, channel, project, postsByVideo } = useIndex();
-  const inScope = useInScope();
+  const { inScope, postInScope } = useFilter();
   const [month, setMonth] = useState(() => new Date());
   const [dragged, setDragged] = useState<Event | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -32,7 +33,7 @@ export function CalendarPage() {
 
   const events: Event[] = [];
   for (const p of posts) {
-    if (!p.publishAt || !inScope(p.videoId)) continue;
+    if (!p.publishAt || !postInScope(p)) continue;
     const { platform, name } = channel.get(p.channelId)!;
     const time = p.publishAt.slice(11);
     events.push({
@@ -86,6 +87,7 @@ export function CalendarPage() {
     <>
       <header className="page-head">
         <h1>{month.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</h1>
+        <FilterMenu />
         <Button onClick={() => setMonth(new Date())}>Today</Button>
         <IconButton label="Previous month" onClick={() => shift(-1)}>
           <ChevronLeft size={19} />

@@ -1,4 +1,4 @@
-import type { ChannelNumbers, Metrics, Post, PostNumbers } from "./types";
+import { PLATFORMS, type ChannelNumbers, type Metrics, type Platform, type Post, type PostNumbers } from "./types";
 
 export const METRICS: (keyof Metrics)[] = [
   "views",
@@ -68,6 +68,38 @@ export const sumKnown = (values: (number | null)[]) => {
   const known = values.filter((v): v is number => v !== null);
   return known.length ? known.reduce((a, b) => a + b, 0) : null;
 };
+
+/** One video in the table of views. */
+export interface ViewsRow {
+  /** When the video first went up on one of the channels shown. */
+  uploaded: string;
+  byPlatform: Map<Platform, number | null>;
+  total: number | null;
+}
+export interface Sort {
+  by: "uploaded" | "total" | Platform;
+  /** Newest or most first. */
+  down: boolean;
+}
+
+/** Videos without a value stay at the end in both directions. Equal ones are ordered by date, newest first. */
+export function sortRows<T extends ViewsRow>(rows: T[], { by, down }: Sort): T[] {
+  const newest = (a: T, b: T) => b.uploaded.localeCompare(a.uploaded);
+  if (by === "uploaded") return [...rows].sort((a, b) => (down ? newest(a, b) : newest(b, a)));
+  const value = (row: T) => (by === "total" ? row.total : row.byPlatform.get(by)) ?? null;
+  return [...rows].sort((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    if (x === null || y === null) return x === y ? newest(a, b) : x === null ? 1 : -1;
+    return (down ? y - x : x - y) || newest(a, b);
+  });
+}
+
+/** Reads a saved choice. Anything unknown means most views first. */
+export function readSort(text: string | null): Sort {
+  const [by, way] = (text ?? "").split(" ");
+  const known = ["uploaded", "total", ...PLATFORMS].find((c) => c === by) as Sort["by"] | undefined;
+  return known ? { by: known, down: way !== "up" } : { by: "total", down: true };
+}
 
 const full = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const short = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { closeOverlay, saveNumbers, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { closeOverlay, saveNumbers, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { dayKey, formatDay } from "@/domain/dates";
 import { emptyMetrics, formatNumber, latest, parseNumber } from "@/domain/numbers";
 import type { Metrics } from "@/domain/types";
@@ -19,7 +19,7 @@ const FIRST = 12;
 export function NumbersDialog() {
   const { channels, posts } = useWorkspace();
   const { video, channel, numbersByPost, numbersByChannel, links } = useIndex();
-  const inScope = useInScope();
+  const { postInScope } = useFilter();
   const [day, setDay] = useState(dayKey());
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [all, setAll] = useState(false);
@@ -27,7 +27,7 @@ export function NumbersDialog() {
   // A connected channel fills in its own numbers.
   const manual = channels.filter((c) => !c.archived && !links.has(c.id));
   const posted = posts
-    .filter((p) => p.status === "posted" && inScope(p.videoId) && !(p.externalId && links.has(p.channelId)))
+    .filter((p) => p.status === "posted" && postInScope(p) && !(p.externalId && links.has(p.channelId)))
     .reverse();
   const visible = all ? posted : posted.slice(0, FIRST);
   const parsed = Object.fromEntries(Object.entries(typed).map(([key, text]) => [key, parseNumber(text)]));

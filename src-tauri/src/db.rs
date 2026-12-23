@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/002_youtube.sql"),
     include_str!("../migrations/003_links.sql"),
     include_str!("../migrations/004_script_text.sql"),
+    include_str!("../migrations/005_files.sql"),
 ];
 /// Marks a SQLite file as a FollowMe workspace, so a restore cannot load something else.
 const APPLICATION_ID: i64 = 0x464D_4531;

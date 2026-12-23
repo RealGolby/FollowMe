@@ -2,17 +2,18 @@ import clsx from "clsx";
 import { Pencil } from "lucide-react";
 import { useState } from "react";
 
-import { go, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { go, useFilter, useIndex, useWorkspace } from "@/app/store";
 import { formatDay } from "@/domain/dates";
 import { lengthLabel, sceneIsEmpty, spokenText, written } from "@/domain/script";
 import { languageName } from "@/domain/types";
 import { ReadAndCopy, ScriptText } from "@/pages/reader";
+import { FilterHint, FilterMenu } from "@/ui/filter-menu";
 import { Button, Empty, ProjectChip, Segmented } from "@/ui/kit";
 
 export function ScriptsPage() {
   const { scripts } = useWorkspace();
   const { video, project } = useIndex();
-  const inScope = useInScope();
+  const { inScope } = useFilter();
   const [query, setQuery] = useState("");
   const [language, setLanguage] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -34,6 +35,7 @@ export function ScriptsPage() {
     <>
       <header className="page-head">
         <h1>Scripts</h1>
+        <FilterMenu />
         {languages.length > 1 && (
           <Segmented
             label="Language"
@@ -51,6 +53,7 @@ export function ScriptsPage() {
           onChange={(e) => setQuery(e.target.value)}
         />
       </header>
+      {!selected && scripts.length > mine.length && <FilterHint />}
       {!selected ? (
         <Empty
           title={needle ? "No script contains that" : "No scripts yet"}

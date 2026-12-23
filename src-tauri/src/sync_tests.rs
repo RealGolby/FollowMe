@@ -6,10 +6,10 @@ use rusqlite::Connection;
 
 use crate::db::Db;
 use crate::error::AppError;
-use crate::instagram::title;
 use crate::models::*;
 use crate::tests::{Fixture, post, script, video};
-use crate::platform::{Account, Fetched, State, Totals, Upload};
+use crate::platform::{Account, Fetched, State, Totals, Upload, caption_title as title};
+use crate::tiktok;
 use crate::youtube::{past_counts, seconds};
 
 fn day(back: u64) -> String {
@@ -363,13 +363,13 @@ fn the_same_short_on_two_platforms_is_one_video() {
     assert_eq!((result.added, result.linked), (3, 0));
     let found = posts(&db);
     assert!(!found.contains_key("PHOTO"));
-    // Three months apart, so it's a new video. The second reel of the castle gets its own too.
+    // Three months apart, but nothing else has this title. The second reel of the castle gets its own video.
     let of = |id: &str| found[id].video_id.clone();
-    assert_ne!(of("BBB"), of("old"));
+    assert_eq!(of("BBB"), of("old"));
     assert!(of("AAA") != of("CCC") && of("AAA") != of("long") && of("CCC") != of("long"));
     let shared = [of("AAA"), of("CCC")].contains(&of("yt"));
     assert!(shared, "one of the reels belongs to the Short");
-    assert_eq!(db.load().unwrap().videos.len(), 5);
+    assert_eq!(db.load().unwrap().videos.len(), 4);
     let saved = numbers(&db, &found["AAA"].id);
     assert_eq!((saved[0].views, saved[0].saves, saved[0].shares), (Some(700), Some(12), Some(3)));
     let followers: Vec<_> = db.load().unwrap().channel_numbers.iter().filter(|n| n.channel_id == instagram).map(|n| n.followers).collect();
@@ -426,6 +426,8 @@ fn a_planned_reel_is_found_by_its_caption_or_link() {
 fn a_caption_gives_a_title() {
     assert_eq!(title("Hrad za 24 hodin 🏰 #minecraft #hrad\nSleduj"), Some("Hrad za 24 hodin 🏰".into()));
     assert_eq!(title("#minecraft\n🔥🔥\nStavím #hrad dnes"), Some("Stavím #hrad dnes".into()));
+    assert_eq!(title("Nafarmi extra auru 😎#minehub #czsk"), Some("Nafarmi extra auru 😎".into()));
+    assert_eq!(title("Lekce C# 2#1 #fy"), Some("Lekce C# 2#1".into()));
     assert_eq!((title(""), title("#jen #hashtagy")), (None, None));
     let long = title(&"slovo ".repeat(30)).unwrap();
     assert!(long.ends_with("slovo…") && long.chars().count() <= 81, "{long}");
@@ -435,4 +437,76 @@ fn a_caption_gives_a_title() {
 fn durations_are_read_in_seconds() {
     assert_eq!((seconds("PT45S"), seconds("PT1M5S"), seconds("PT1H2M3S"), seconds("P1DT1S")), (45, 65, 3723, 86_401));
     assert_eq!((seconds("P0D"), seconds("")), (0, 0));
+}
+
+/// A video as TikTok describes it.
+fn tiktok(id: &str, caption: &str, back: u64, seconds: i64, views: i64) -> Option<Upload> {
+    let time = Local::now().checked_sub_days(Days::new(back)).unwrap().timestamp();
+    let video = serde_json::json!({
+        "id": id, "title": caption, "video_description": caption, "create_time": time, "duration": seconds,
+        "share_url": format!("https://www.tiktok.com/@golby/video/{id}?utm_source=app"),
+        "view_count": views, "like_count": 3, "comment_count": 0, "share_count": 1,
+    });
+    tiktok::upload(&video, "https://www.tiktok.com/@golby")
+}
+
+#[test]
+fn a_tiktok_joins_its_short_and_the_post_planned_here() {
+    let (db, youtube, project) = connected();
+    let channel = db.load().unwrap().channels.iter().find(|c| c.platform == "tiktok").unwrap().id.clone();
+    db.link_account(&channel, &Account { id: "o1".into(), title: "Golby".into(), ..Default::default() }, Some(&project)).unwrap();
+    db.apply(&youtube, &fetched(vec![live("short", "Přidal jsem Turrety do Minecraftu", 1, 900)])).unwrap();
+    db.save_video(&video("mine")).unwrap();
+    // Copied with TikTok's share button, so the link doesn't say which video it is.
+    let shared = Post { title: "Koňo maska".into(), url: "https://vm.tiktok.com/ZNabc/".into(), ..post("p", "mine", &channel, "posted") };
+    db.save_post(&shared).unwrap();
+
+    let uploads = [
+        tiktok("71", "Přidal jsem Turrety do Minecraftu #minehub #czsk", 1, 24, 109),
+        tiktok("72", "Koňo maska #minecraft", 2, 22, 343),
+        tiktok("73", "Jen fotka", 3, 0, 5),
+        tiktok("74", "#fyp", 4, 400, 6),
+    ];
+    let result = db.apply(&channel, &fetched(uploads.into_iter().flatten().collect())).unwrap();
+    assert_eq!((result.added, result.linked), (2, 1));
+    let ws = db.load().unwrap();
+    let found = |id: &str| ws.posts.iter().find(|p| p.channel_id == channel && p.external_id == id);
+    let short = ws.posts.iter().find(|p| p.external_id == "short").unwrap();
+    assert_eq!(found("71").unwrap().video_id, short.video_id);
+    assert_eq!((found("72").unwrap().id.as_str(), found("72").unwrap().url.as_str()), ("p", "https://www.tiktok.com/@golby/video/72"));
+    assert!(found("73").is_none());
+    let long = ws.videos.iter().find(|v| v.id == found("74").unwrap().video_id).unwrap();
+    assert!(long.format == "long" && long.title.starts_with("TikTok from 20"));
+    let again = db.apply(&channel, &fetched([tiktok("71", "Přidal jsem Turrety do Minecraftu #minehub #czsk", 1, 24, 120)].into_iter().flatten().collect())).unwrap();
+    assert_eq!((again.added, again.linked), (0, 0));
+}
+
+#[test]
+fn an_old_short_posted_again_months_later_joins_only_when_it_is_certain() {
+    let (db, youtube, project) = connected();
+    let channel = db.load().unwrap().channels.iter().find(|c| c.platform == "tiktok").unwrap().id.clone();
+    db.link_account(&channel, &Account { id: "o1".into(), title: "Golby".into(), ..Default::default() }, Some(&project)).unwrap();
+    let shorts = vec![
+        live("aura", "Nafarmi extra auru 😎  #czsk #aura", 66, 900),
+        live("mask", "Už máš také svoji koňo masku? mc.minehub.cz #minecraft", 186, 40),
+        live("day1", "Stavba dne na serveru", 200, 1),
+        live("day2", "Stavba dne na serveru", 150, 1),
+        live("test", "Malý test", 90, 1),
+        live("farm", "Nejrychlejší farma na světě", 100, 1),
+    ];
+    db.apply(&youtube, &fetched(shorts)).unwrap();
+    let uploads = [
+        tiktok("1", "Nafarmi extra auru 😎#minehub #czsk", 0, 36, 55),
+        tiktok("2", "Už máš také svoji koňo masku? mc.minehub.cz 1.21.4+ #minecraft", 1, 22, 343),
+        // A series, two words, and one title used twice could each be a new video.
+        tiktok("3", "Stavba dne na serveru", 2, 22, 3),
+        tiktok("4", "Malý test", 3, 22, 3),
+        tiktok("5", "Nejrychlejší farma na světě", 4, 22, 3),
+        tiktok("6", "Nejrychlejší farma na světě", 5, 22, 3),
+    ];
+    db.apply(&channel, &fetched(uploads.into_iter().flatten().collect())).unwrap();
+    let found = posts(&db);
+    let of = |id: &str| found[id].video_id.as_str();
+    assert_eq!((of("1"), of("2")), (of("aura"), of("mask")));
+    assert_eq!(db.load().unwrap().videos.len(), 6 + 4);
 }
