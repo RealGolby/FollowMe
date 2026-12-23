@@ -18,16 +18,16 @@ const FIRST = 12;
 /** One quick pass over every channel and recent post. Empty fields are left as they were. */
 export function NumbersDialog() {
   const { channels, posts } = useWorkspace();
-  const { video, channel, numbersByPost, numbersByChannel, youtube } = useIndex();
+  const { video, channel, numbersByPost, numbersByChannel, links } = useIndex();
   const inScope = useInScope();
   const [day, setDay] = useState(dayKey());
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [all, setAll] = useState(false);
 
   // A connected channel fills in its own numbers.
-  const manual = channels.filter((c) => !c.archived && !youtube.has(c.id));
+  const manual = channels.filter((c) => !c.archived && !links.has(c.id));
   const posted = posts
-    .filter((p) => p.status === "posted" && inScope(p.videoId) && !(p.externalId && youtube.has(p.channelId)))
+    .filter((p) => p.status === "posted" && inScope(p.videoId) && !(p.externalId && links.has(p.channelId)))
     .reverse();
   const visible = all ? posted : posted.slice(0, FIRST);
   const parsed = Object.fromEntries(Object.entries(typed).map(([key, text]) => [key, parseNumber(text)]));
@@ -64,7 +64,7 @@ export function NumbersDialog() {
     <Dialog
       title="Update numbers"
       description={`Type the current totals. The grey numbers are the last ones you saved.${
-        youtube.size ? " Connected YouTube channels update by themselves." : ""
+        links.size ? " Connected channels update by themselves." : ""
       }`}
       width={920}
       locked={filled || invalid}
@@ -103,7 +103,7 @@ export function NumbersDialog() {
         <h3 className="text-base">Posts</h3>
         {!posted.length ? (
           <p className="mt-1 text-soft">
-            {youtube.size ? "No other posts to update." : "Posts you mark as posted will be listed here."}
+            {links.size ? "No other posts to update." : "Posts you mark as posted will be listed here."}
           </p>
         ) : (
           <table>

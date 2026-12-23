@@ -2,9 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import { addDays, daysBetween, formatDay, formatMoment, monthDays, dayKey } from "./dates";
 import { emptyMetrics, followersGained, latest, parseNumber, ticks, viewsGained } from "./numbers";
-import { countWords, formatDuration, fullText, seconds, splitScenes, spokenText } from "./script";
-import type { Channel, Post, PostNumbers, Project, Video, YoutubeLink } from "./types";
-import { isDue, suggestProject } from "./youtube";
+import {
+  countWords,
+  formatDuration,
+  scriptWords,
+  seconds,
+  splitScenes,
+  spokenText,
+  withoutNotes,
+  written,
+} from "./script";
+import type { Channel, Post, PostNumbers, Project, Video, Link } from "./types";
+import { isDue, suggestProject } from "./links";
 
 const row = (day: string, values: Partial<PostNumbers>): PostNumbers => ({
   ...emptyMetrics(),
@@ -42,8 +51,22 @@ describe("scripts", () => {
   it("copies spoken lines without the notes, and skips empty scenes", () => {
     const [a, b] = splitScenes("One\n\nTwo");
     const scenes = [a!, { id: "x", spoken: " ", visual: "", onScreen: "" }, { ...b!, visual: "Drone shot" }];
-    expect(spokenText(scenes)).toBe("One\n\nTwo");
-    expect(fullText(scenes)).toBe("Scene 1\nOne\n\nScene 2\nTwo\nPicture: Drone shot");
+    expect(spokenText({ text: "", scenes })).toBe("One\n\nTwo");
+    expect(written({ text: "", scenes })).toBe("One\n\nTwo\n(Drone shot)");
+  });
+
+  it("leaves notes in brackets out of what you say", () => {
+    const text = "Nebo proč?\n(zeptat se chatgpt)\nEhm (pauza) no\n(strih) [velký nápis]\nNa minehubu\n\n(konec)";
+    expect(withoutNotes(text)).toBe("Nebo proč?\nEhm no\nNa minehubu");
+    expect(scriptWords({ text, scenes: [] })).toBe(6);
+    expect(written({ text, scenes: [] })).toBe(text);
+    // Smileys aren't brackets around half of the script.
+    expect(withoutNotes("smutné :( a dál\nveselé :)")).toBe("smutné :( a dál\nveselé :)");
+  });
+
+  it("goes from text to scenes and back without losing a word", () => {
+    const text = "První řádek\ndruhý (strih)\n\nDalší scéna";
+    expect(written({ text: "", scenes: splitScenes(text) })).toBe(text);
   });
 });
 
@@ -130,7 +153,7 @@ describe("numbers", () => {
 describe("YouTube", () => {
   it("syncs once an hour and leaves a signed-out channel alone", () => {
     const now = new Date("2026-12-23T12:00:00").getTime();
-    const link = { syncedAt: "2026-12-23T10:59:00", signedOut: false } as YoutubeLink;
+    const link = { syncedAt: "2026-12-23T10:59:00", signedOut: false } as Link;
     expect(isDue(link, 0, now)).toBe(true);
     expect(isDue({ ...link, syncedAt: "2026-12-23T11:30:00" }, 0, now)).toBe(false);
     expect(isDue({ ...link, syncedAt: null }, 0, now)).toBe(true);

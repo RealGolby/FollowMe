@@ -1,5 +1,6 @@
 // Commands run off the main thread, so the window never waits for the disk or a dialog.
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use tauri::ipc::Channel as Pipe;
 use tauri::{AppHandle, Manager, State};
@@ -7,7 +8,9 @@ use tauri::{AppHandle, Manager, State};
 use crate::db::Db;
 use crate::error::{AppError, Result, invalid};
 use crate::google::{Google, Pending};
+use crate::instagram::Instagram;
 use crate::models::*;
+use crate::platform::Account;
 use crate::store::web_link;
 use crate::sync::SyncResult;
 use crate::youtube;
@@ -35,9 +38,10 @@ pub fn save_channel(db: Database, channel: Channel) -> Result<()> {
 }
 
 #[tauri::command(async)]
-pub fn delete_channel(db: Database, google: State<Google>, id: String) -> Result<()> {
+pub fn delete_channel(db: Database, google: State<Google>, instagram: State<Instagram>, id: String) -> Result<()> {
     db.delete_channel(&id)?;
-    google.delete_token(&id)
+    google.delete_token(&id)?;
+    instagram.delete_token(&id)
 }
 
 #[tauri::command(async)]
@@ -169,10 +173,21 @@ async fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Sen
     tauri::async_runtime::spawn_blocking(work).await.map_err(|error| AppError::Invalid(error.to_string()))?
 }
 
+/// Two syncs at once would import the same video twice.
+#[derive(Default)]
+pub struct Syncing(Mutex<()>);
+
+impl Syncing {
+    fn one_at_a_time(&self) -> Result<MutexGuard<'_, ()>> {
+        self.0.lock().map_err(|_| AppError::LockPoisoned)
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignedIn {
-    account: youtube::Account,
+    /// What the user can pick from. Google asks on its own page, so there it is always one.
+    accounts: Vec<Account>,
     /// Already connected before, so there is nothing left to confirm.
     again: bool,
 }
@@ -184,8 +199,8 @@ pub async fn youtube_sign_in(app: AppHandle, channel_id: String, link: Pipe<Stri
         let tokens = google.sign_in(|url| {
             let _ = link.send(url.to_string());
         })?;
-        let account = youtube::account(&google, &tokens.access)?;
-        let again = db.check_youtube(&channel_id, &account)?;
+        let account = youtube::channel(&google, &tokens.access)?.account;
+        let again = db.check_account(&channel_id, &account)?;
         let Some(refresh_token) = tokens.refresh else {
             return invalid("Google didn't keep you signed in. Try again.");
         };
@@ -196,7 +211,7 @@ pub async fn youtube_sign_in(app: AppHandle, channel_id: String, link: Pipe<Stri
             let mut pending = google.pending.lock().map_err(|_| AppError::LockPoisoned)?;
             *pending = Some(Pending { channel_id, refresh_token, account: account.clone() });
         }
-        Ok(SignedIn { account, again })
+        Ok(SignedIn { accounts: vec![account], again })
     })
     .await
 }
@@ -215,21 +230,65 @@ pub fn youtube_connect(db: Database, google: State<Google>, channel_id: String, 
     };
     db.backup("before-import")?;
     google.save_token(&channel_id, &pending.refresh_token)?;
-    db.link_youtube(&channel_id, &pending.account, project_id.as_deref())
+    db.link_account(&channel_id, &pending.account, project_id.as_deref())
+}
+
+/// Reads which accounts a token from Meta opens. The user picks one of them next.
+#[tauri::command]
+pub async fn instagram_sign_in(app: AppHandle, channel_id: String, token: String) -> Result<SignedIn> {
+    in_background(move || {
+        let (db, instagram) = (app.state::<Db>(), app.state::<Instagram>());
+        let accounts = instagram.accounts(token.trim())?;
+        let connected = db.linked(&channel_id).ok().map(|l| l.account_id);
+        let again = accounts.iter().find(|a| connected.as_deref() == Some(&a.id));
+        if let Some(account) = again {
+            db.check_account(&channel_id, account)?;
+            instagram.save_token(&channel_id, token.trim())?;
+            db.signed_in_again(&channel_id)?;
+        } else if let (Some(_), Some(other)) = (&connected, accounts.first()) {
+            // Says which account it should have been.
+            db.check_account(&channel_id, other)?;
+        } else {
+            instagram.remember(&channel_id, token.trim(), &accounts)?;
+        }
+        Ok(SignedIn { again: again.is_some(), accounts })
+    })
+    .await
+}
+
+#[tauri::command(async)]
+pub fn instagram_cancel(instagram: State<Instagram>) {
+    instagram.forget();
+}
+
+#[tauri::command(async)]
+pub fn instagram_connect(
+    db: Database, instagram: State<Instagram>, channel_id: String, account_id: String, project_id: Option<String>,
+) -> Result<()> {
+    let (token, account) = instagram.remembered(&channel_id, &account_id)?;
+    db.check_account(&channel_id, &account)?;
+    db.backup("before-import")?;
+    instagram.save_token(&channel_id, &token)?;
+    db.link_account(&channel_id, &account, project_id.as_deref())?;
+    instagram.forget();
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn youtube_sync(app: AppHandle, channel_id: String) -> Result<SyncResult> {
+pub async fn sync_channel(app: AppHandle, channel_id: String) -> Result<SyncResult> {
     in_background(move || {
-        let (db, google) = (app.state::<Db>(), app.state::<Google>());
-        let _one_at_a_time = google.syncing.lock().map_err(|_| AppError::LockPoisoned)?;
-        let (known, first) = db.youtube_known(&channel_id)?;
-        let synced = google
-            .access(&channel_id)
-            .and_then(|access| youtube::fetch(&google, &access, &known, first))
-            .and_then(|fetched| db.apply_youtube(&channel_id, &fetched));
+        let (db, syncing) = (app.state::<Db>(), app.state::<Syncing>());
+        let _guard = syncing.one_at_a_time()?;
+        let link = db.linked(&channel_id)?;
+        let fetched = if link.platform == "instagram" {
+            app.state::<Instagram>().fetch(&channel_id, &link)
+        } else {
+            let google = app.state::<Google>();
+            google.access(&channel_id).and_then(|access| youtube::fetch(&google, &access, &link.known, link.first))
+        };
+        let synced = fetched.and_then(|fetched| db.apply(&channel_id, &fetched));
         if let Err(error) = &synced {
-            db.youtube_failed(&channel_id, error)?;
+            db.sync_failed(&channel_id, error)?;
         }
         synced
     })
@@ -237,17 +296,21 @@ pub async fn youtube_sync(app: AppHandle, channel_id: String) -> Result<SyncResu
 }
 
 #[tauri::command(async)]
-pub fn youtube_set_project(db: Database, channel_id: String, project_id: Option<String>) -> Result<()> {
-    db.set_youtube_project(&channel_id, project_id.as_deref())
+pub fn set_link_project(db: Database, channel_id: String, project_id: Option<String>) -> Result<()> {
+    db.set_link_project(&channel_id, project_id.as_deref())
 }
 
 #[tauri::command]
-pub async fn youtube_disconnect(app: AppHandle, channel_id: String) -> Result<()> {
+pub async fn disconnect_channel(app: AppHandle, channel_id: String) -> Result<()> {
     in_background(move || {
-        let (db, google) = (app.state::<Db>(), app.state::<Google>());
-        let _one_at_a_time = google.syncing.lock().map_err(|_| AppError::LockPoisoned)?;
-        google.revoke(&channel_id)?;
-        db.unlink_youtube(&channel_id)
+        let (db, syncing) = (app.state::<Db>(), app.state::<Syncing>());
+        let _guard = syncing.one_at_a_time()?;
+        if db.linked(&channel_id)?.platform == "instagram" {
+            app.state::<Instagram>().delete_token(&channel_id)?;
+        } else {
+            app.state::<Google>().revoke(&channel_id)?;
+        }
+        db.unlink_account(&channel_id)
     })
     .await
 }

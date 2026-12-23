@@ -16,13 +16,13 @@ import {
 import { PLATFORM_LABEL, PLATFORMS, type Platform } from "@/domain/types";
 import { Button, Empty, PlatformGlyph, Segmented } from "@/ui/kit";
 import { TrendChart } from "@/ui/trend-chart";
-import { SyncAll } from "@/ui/youtube-status";
+import { SyncAll } from "@/ui/sync-status";
 
 type Range = "7" | "28" | "90" | "365";
 const FIRST = 50;
 
 export function NumbersPage() {
-  const { channels, posts, videos, youtube } = useWorkspace();
+  const { channels, posts, videos, links } = useWorkspace();
   const { numbersByPost, numbersByChannel, channel, postsByVideo } = useIndex();
   const projectId = useApp((s) => s.projectId);
   const inScope = useInScope();
@@ -58,7 +58,7 @@ export function NumbersPage() {
   const updated = posted
     .flatMap((p) => numbersByPost.get(p.id) ?? [])
     .reduce((day, r) => (r.day > day ? r.day : day), "");
-  const synced = youtube.reduce((at, l) => (l.syncedAt && l.syncedAt > at ? l.syncedAt : at), "");
+  const synced = links.reduce((at, l) => (l.syncedAt && l.syncedAt > at ? l.syncedAt : at), "");
   const max = Math.max(1, ...rows.flatMap((r) => [...r.byPlatform.values()].map((v) => v ?? 0)));
 
   return (
@@ -183,7 +183,7 @@ export function NumbersPage() {
       )}
       {updated && (
         <p className="mt-4 text-[13px] text-faint">
-          {synced ? `YouTube synced: ${formatMoment(synced)}` : `Last updated: ${formatDay(updated)}`}
+          {synced ? `Last synced: ${formatMoment(synced)}` : `Last updated: ${formatDay(updated)}`}
         </p>
       )}
     </>

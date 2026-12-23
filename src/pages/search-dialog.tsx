@@ -4,7 +4,8 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useState, type ReactNode } from "react";
 
 import { closeOverlay, go, openOverlay, useIndex, useWorkspace } from "@/app/store";
-import { languageName, STAGE_LABEL, type Script } from "@/domain/types";
+import { written } from "@/domain/script";
+import { languageName, STAGE_LABEL } from "@/domain/types";
 import { PlatformGlyph } from "@/ui/kit";
 
 interface Hit {
@@ -14,9 +15,6 @@ interface Hit {
   detail: string;
   open: () => void;
 }
-
-const words = (script: Script) =>
-  script.scenes.flatMap((s) => [s.spoken, s.visual, s.onScreen].filter((t) => t.trim())).join(" ");
 
 /** The words around the match, so a script hit shows why it was found. */
 function around(text: string, needle: string) {
@@ -47,12 +45,12 @@ export function SearchDialog() {
             open: () => go({ name: "video", id: v.id }),
           })),
         ...scripts
-          .filter((s) => has(words(s)))
+          .filter((s) => has(written(s)))
           .map((s) => ({
             key: s.id,
             icon: <ScrollText size={18} />,
             title: `${video.get(s.videoId)!.title} (${languageName(s.language)})`,
-            detail: around(words(s), needle),
+            detail: around(written(s), needle),
             open: () => go({ name: "video", id: s.videoId, language: s.language }),
           })),
         ...posts

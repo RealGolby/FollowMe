@@ -29,7 +29,7 @@ type Overlay =
   | { name: "post"; post: Post; isNew: boolean; live?: boolean }
   | { name: "numbers" }
   /** `setup` starts with the registration at Google. */
-  | { name: "youtube"; channelId: string; setup?: boolean }
+  | { name: "connect"; channelId: string; setup?: boolean }
   | null;
 
 interface State {
@@ -198,7 +198,7 @@ function buildIndex(ws: Workspace) {
     scriptsByVideo: groupBy(ws.scripts, (s) => s.videoId),
     numbersByPost: groupBy(ws.postNumbers, (n) => n.postId),
     numbersByChannel: groupBy(ws.channelNumbers, (n) => n.channelId),
-    youtube: new Map(ws.youtube.map((l) => [l.channelId, l])),
+    links: new Map(ws.links.map((l) => [l.channelId, l])),
   };
 }
 export function useIndex() {

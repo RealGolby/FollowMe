@@ -6,9 +6,11 @@ use rusqlite::Connection;
 
 use crate::db::Db;
 use crate::error::AppError;
+use crate::instagram::title;
 use crate::models::*;
 use crate::tests::{Fixture, post, script, video};
-use crate::youtube::{Account, Fetched, State, Totals, Upload, seconds};
+use crate::platform::{Account, Fetched, State, Totals, Upload};
+use crate::youtube::{past_counts, seconds};
 
 fn day(back: u64) -> String {
     Local::now().date_naive().checked_sub_days(Days::new(back)).unwrap().to_string()
@@ -21,7 +23,9 @@ fn at(back: u64) -> String {
 fn live(id: &str, title: &str, back: u64, views: i64) -> Upload {
     Upload {
         id: id.into(),
+        url: format!("https://youtu.be/{id}"),
         title: title.into(),
+        titled: true,
         description: format!("About {title}"),
         state: State::Live { at: at(back), listed: true },
         short: true,
@@ -33,7 +37,14 @@ fn live(id: &str, title: &str, back: u64, views: i64) -> Upload {
 
 fn fetched(uploads: Vec<Upload>) -> Fetched {
     Fetched {
-        account: Account { youtube_id: "UC1".into(), title: "Golby".into(), handle: "@golby".into(), subscribers: Some(1200), ..Default::default() },
+        account: Account {
+            id: "UC1".into(),
+            title: "Golby".into(),
+            handle: "@golby".into(),
+            followers: Some(1200),
+            page: "https://www.youtube.com/@golby".into(),
+            ..Default::default()
+        },
         uploads,
         ..Default::default()
     }
@@ -45,8 +56,8 @@ fn connected() -> (Fixture, String, String) {
     let workspace = db.load().unwrap();
     let (channel, project) = (workspace.channels[0].id.clone(), workspace.projects[0].id.clone());
     let account = fetched(vec![]).account;
-    assert!(!db.check_youtube(&channel, &account).unwrap());
-    db.link_youtube(&channel, &account, Some(&project)).unwrap();
+    assert!(!db.check_account(&channel, &account).unwrap());
+    db.link_account(&channel, &account, Some(&project)).unwrap();
     (db, channel, project)
 }
 
@@ -64,9 +75,9 @@ fn a_video_listed_twice_is_saved_once() {
     db.save_video(&video("a")).unwrap();
     db.save_post(&Post { title: "Planned".into(), ..post("p", "a", &channel, "planned") }).unwrap();
     let twice = || fetched(vec![live("x", "One", 2, 50), live("y", "Planned", 0, 70), live("x", "One", 2, 50), live("y", "Planned", 0, 70)]);
-    let result = db.apply_youtube(&channel, &twice()).unwrap();
+    let result = db.apply(&channel, &twice()).unwrap();
     assert_eq!((result.added, result.linked), (1, 1));
-    assert_eq!(db.apply_youtube(&channel, &twice()).unwrap().added, 0);
+    assert_eq!(db.apply(&channel, &twice()).unwrap().added, 0);
     let workspace = db.load().unwrap();
     assert_eq!((workspace.videos.len(), workspace.posts.len()), (2, 2));
 }
@@ -74,7 +85,7 @@ fn a_video_listed_twice_is_saved_once() {
 #[test]
 fn the_first_sync_imports_the_channel() {
     let (db, channel, project) = connected();
-    assert!(db.youtube_known(&channel).unwrap().1);
+    assert!(db.linked(&channel).unwrap().first);
     let mut data = fetched(vec![
         live("new", "New one", 2, 50),
         live("old", "Old one", 400, 9000),
@@ -83,11 +94,11 @@ fn the_first_sync_imports_the_channel() {
         Upload { state: State::Live { at: at(9), listed: false }, ..live("unlisted", "For friends", 9, 3) },
     ]);
     data.kinds.insert("old".into(), "long");
-    data.totals.insert("old".into(), Totals { shares: Some(4), followers_gained: Some(-2), watch_hours: Some(12.5), avg_watched: Some(41.2) });
+    data.totals.insert("old".into(), Totals { shares: Some(4), saves: None, followers_gained: Some(-2), watch_hours: Some(12.5), avg_watched: Some(41.2) });
     data.past_views = vec![(day(29), HashMap::from([("old".to_string(), 8500)]))];
-    data.days = vec![(day(5), 10), (day(4), -3), (day(3), 7)];
+    data.followers = past_counts(1200, &[(day(5), 10), (day(4), -3), (day(3), 7)]);
 
-    let result = db.apply_youtube(&channel, &data).unwrap();
+    let result = db.apply(&channel, &data).unwrap();
     assert_eq!((result.added, result.linked), (3, 0));
     let workspace = db.load().unwrap();
     let posted: Vec<_> = workspace.videos.iter().filter(|v| v.stage == "posted").collect();
@@ -109,10 +120,10 @@ fn the_first_sync_imports_the_channel() {
     // 1200 today, and each earlier day is worked out from the changes after it.
     let followers: Vec<_> = workspace.channel_numbers.iter().map(|n| (n.day.clone(), n.followers)).collect();
     assert_eq!(followers, [(day(5), 1196), (day(4), 1193), (day(3), 1200), (day(0), 1200)]);
-    let link = &workspace.youtube[0];
+    let link = &workspace.links[0];
     assert_eq!((link.title.as_str(), link.error.as_str(), link.synced_at.is_some()), ("Golby", "", true));
     assert_eq!(workspace.channels[0].url, "https://www.youtube.com/@golby");
-    assert!(!db.youtube_known(&channel).unwrap().1);
+    assert!(!db.linked(&channel).unwrap().first);
 }
 
 #[test]
@@ -139,7 +150,7 @@ fn existing_posts_are_linked_instead_of_doubled() {
         live("bbb", "Title on YouTube", 30, 80),
         scheduled,
     ]);
-    let result = db.apply_youtube(&channel, &data).unwrap();
+    let result = db.apply(&channel, &data).unwrap();
     // The old video with the same name is a video of its own, not the planned one.
     assert_eq!((result.added, result.linked), (1, 3));
     let posts = posts(&db);
@@ -154,24 +165,24 @@ fn existing_posts_are_linked_instead_of_doubled() {
     assert_eq!((stage("a"), stage("c")), ("posted".to_string(), "idea".to_string()));
     assert_eq!(workspace.videos.iter().find(|v| v.id == "a").unwrap().title, "Video a");
     assert_eq!(workspace.scripts[0].scenes[0].spoken, "Ahoj");
-    assert_eq!(db.apply_youtube(&channel, &data).unwrap(), Default::default());
+    assert_eq!(db.apply(&channel, &data).unwrap(), Default::default());
 }
 
 #[test]
 fn syncing_again_only_saves_what_changed() {
     let (db, channel, _) = connected();
-    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 100)])).unwrap();
+    db.apply(&channel, &fetched(vec![live("a", "A", 3, 100)])).unwrap();
     let id = posts(&db)["a"].id.clone();
     // Yesterday's row stands in for a sync from the day before.
     let row = PostNumbers { click_rate: Some(6.5), ..numbers(&db, &id)[0].clone() };
     db.save_numbers(&[PostNumbers { day: day(1), ..row.clone() }], &[]).unwrap();
     db.delete_post_numbers(&id, &day(0)).unwrap();
-    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 100)])).unwrap();
+    db.apply(&channel, &fetched(vec![live("a", "A", 3, 100)])).unwrap();
     assert_eq!(numbers(&db, &id).len(), 1);
-    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 130)])).unwrap();
+    db.apply(&channel, &fetched(vec![live("a", "A", 3, 130)])).unwrap();
     db.save_numbers(&[PostNumbers { views: Some(130), ..row }], &[]).unwrap();
     // The click rate can only be typed in, so a sync has to keep it.
-    db.apply_youtube(&channel, &fetched(vec![live("a", "A", 3, 150)])).unwrap();
+    db.apply(&channel, &fetched(vec![live("a", "A", 3, 150)])).unwrap();
     let rows = numbers(&db, &id);
     assert_eq!((rows.len(), rows[1].views, rows[1].click_rate), (2, Some(150), Some(6.5)));
 }
@@ -180,16 +191,16 @@ fn syncing_again_only_saves_what_changed() {
 fn deleted_things_stay_deleted() {
     let (db, channel, _) = connected();
     let data = fetched(vec![live("a", "A", 3, 1), live("b", "B", 2, 1), live("c", "C", 1, 1)]);
-    db.apply_youtube(&channel, &data).unwrap();
+    db.apply(&channel, &data).unwrap();
     let all = posts(&db);
     db.delete_video(&all["a"].video_id).unwrap();
     db.delete_post(&all["b"].id).unwrap();
-    assert_eq!(db.apply_youtube(&channel, &data).unwrap().added, 0);
+    assert_eq!(db.apply(&channel, &data).unwrap().added, 0);
     assert_eq!(db.load().unwrap().posts.len(), 1);
     // Gone from YouTube: nothing is deleted here, it is only marked.
-    db.apply_youtube(&channel, &fetched(vec![])).unwrap();
+    db.apply(&channel, &fetched(vec![])).unwrap();
     assert!(posts(&db)["c"].missing);
-    db.apply_youtube(&channel, &data).unwrap();
+    db.apply(&channel, &data).unwrap();
     assert!(!posts(&db)["c"].missing);
 }
 
@@ -197,36 +208,36 @@ fn deleted_things_stay_deleted() {
 fn youtube_corrects_a_guessed_format_once() {
     let (db, channel, _) = connected();
     let mut data = fetched(vec![live("a", "A", 3, 1)]);
-    db.apply_youtube(&channel, &data).unwrap();
+    db.apply(&channel, &data).unwrap();
     let format = |db: &Db| db.load().unwrap().videos[0].format.clone();
     assert_eq!(format(&db), "short");
     data.kinds.insert("a".into(), "long");
     data.uploads[0].title = "A, renamed".into();
-    db.apply_youtube(&channel, &data).unwrap();
+    db.apply(&channel, &data).unwrap();
     assert_eq!((format(&db).as_str(), db.load().unwrap().videos[0].title.as_str()), ("long", "A, renamed"));
     let edited = Video { format: "short".into(), title: "My name".into(), ..db.load().unwrap().videos[0].clone() };
     db.save_video(&edited).unwrap();
     data.uploads[0].title = "A, again".into();
-    db.apply_youtube(&channel, &data).unwrap();
+    db.apply(&channel, &data).unwrap();
     assert_eq!((format(&db).as_str(), db.load().unwrap().videos[0].title.as_str()), ("short", "My name"));
 }
 
 #[test]
-fn disconnecting_removes_youtube_numbers_and_keeps_the_rest() {
+fn disconnecting_removes_synced_numbers_and_keeps_the_rest() {
     let (db, channel, _) = connected();
     let data = fetched(vec![live("a", "A", 3, 100)]);
-    db.apply_youtube(&channel, &data).unwrap();
+    db.apply(&channel, &data).unwrap();
     let id = posts(&db)["a"].id.clone();
     let typed = PostNumbers { post_id: id.clone(), day: day(2), views: Some(40), ..Default::default() };
     db.save_numbers(&[typed], &[]).unwrap();
-    db.unlink_youtube(&channel).unwrap();
+    db.unlink_account(&channel).unwrap();
     let left = db.load().unwrap();
-    assert_eq!((left.videos.len(), left.posts.len(), left.youtube.len(), left.channel_numbers.len()), (1, 1, 0, 0));
+    assert_eq!((left.videos.len(), left.posts.len(), left.links.len(), left.channel_numbers.len()), (1, 1, 0, 0));
     assert_eq!(numbers(&db, &id).iter().map(|n| n.views).collect::<Vec<_>>(), [Some(40)]);
-    assert!(db.apply_youtube(&channel, &data).is_err());
+    assert!(db.apply(&channel, &data).is_err());
     // Connecting again finds the same post by its link.
-    db.link_youtube(&channel, &data.account, None).unwrap();
-    let again = db.apply_youtube(&channel, &data).unwrap();
+    db.link_account(&channel, &data.account, None).unwrap();
+    let again = db.apply(&channel, &data).unwrap();
     assert_eq!((again.added, again.linked, db.load().unwrap().posts.len()), (0, 1, 1));
 }
 
@@ -234,16 +245,16 @@ fn disconnecting_removes_youtube_numbers_and_keeps_the_rest() {
 fn the_wrong_channel_is_refused() {
     let (db, first, _) = connected();
     let second = db.load().unwrap().channels[1].id.clone();
-    let (same, other) = (fetched(vec![]).account, Account { youtube_id: "UC2".into(), title: "Golby EN".into(), ..Default::default() });
-    let taken = db.check_youtube(&second, &same).unwrap_err().to_string();
+    let (same, other) = (fetched(vec![]).account, Account { id: "UC2".into(), title: "Golby EN".into(), ..Default::default() });
+    let taken = db.check_account(&second, &same).unwrap_err().to_string();
     assert!(taken.contains("already connected as Main channel"), "{taken}");
-    let swapped = db.check_youtube(&first, &other).unwrap_err().to_string();
+    let swapped = db.check_account(&first, &other).unwrap_err().to_string();
     assert!(swapped.contains("Golby EN") && swapped.contains("connected to Golby"), "{swapped}");
-    assert!(db.check_youtube(&first, &same).unwrap());
-    db.youtube_failed(&first, &AppError::SignedOut).unwrap();
-    assert!(db.load().unwrap().youtube[0].signed_out);
+    assert!(db.check_account(&first, &same).unwrap());
+    db.sync_failed(&first, &AppError::SignedOut("Google")).unwrap();
+    assert!(db.load().unwrap().links[0].signed_out);
     db.signed_in_again(&first).unwrap();
-    assert!(!db.load().unwrap().youtube[0].signed_out);
+    assert!(!db.load().unwrap().links[0].signed_out);
 }
 
 #[test]
@@ -272,6 +283,152 @@ fn a_workspace_from_the_first_version_is_backed_up_and_upgraded() {
     drop(db);
     assert_eq!(Db::open(&path).unwrap().backups().unwrap().len(), 2);
     fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
+fn a_workspace_from_the_version_before_keeps_working() {
+    let path = std::env::temp_dir().join(format!("followme-test-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&path).unwrap();
+    {
+        let old = Connection::open(path.join("followme.sqlite")).unwrap();
+        old.execute_batch(include_str!("../migrations/001_initial.sql")).unwrap();
+        old.execute_batch(include_str!("../migrations/002_youtube.sql")).unwrap();
+        old.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO channels (id, platform, name) VALUES ('c', 'youtube', 'Mine');
+             INSERT INTO videos (id, title, format, stage, created_at, updated_at) VALUES ('v', 'Hrad', 'short', 'posted', '', '');
+             INSERT INTO posts (id, video_id, channel_id, status, publish_at, external_id, created_at)
+               VALUES ('p', 'v', 'c', 'posted', '2026-12-01T18:00', 'hrad', '');
+             INSERT INTO youtube_links (channel_id, youtube_id, title, synced_at) VALUES ('c', 'UC1', 'Golby', '2026-12-23T01:23:02');
+             INSERT INTO youtube_ignored (channel_id, external_id) VALUES ('c', 'gone');
+             INSERT INTO scripts (id, video_id, language, updated_at) VALUES ('empty', 'v', 'cs', ''), ('full', 'v', 'en', '');
+             INSERT INTO scenes (id, script_id, position, spoken) VALUES ('1', 'empty', 0, ' '), ('2', 'full', 0, 'Hi'), ('3', 'full', 1, '');
+             PRAGMA application_id = 0x464D4531;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let db = Db::open(&path).unwrap();
+    let link = db.linked("c").unwrap();
+    assert_eq!((link.platform.as_str(), link.account_id.as_str(), link.first), ("youtube", "UC1", false));
+    // An empty scene makes room for the text field, written ones stay.
+    let scenes: Vec<_> = db.load().unwrap().scripts.iter().map(|s| (s.id.clone(), s.scenes.len())).collect();
+    assert_eq!(scenes, [("empty".to_string(), 0), ("full".to_string(), 2)]);
+    // A post deleted now is remembered next to the one deleted before the update.
+    db.delete_post("p").unwrap();
+    let result = db.apply("c", &fetched(vec![live("hrad", "Hrad", 22, 5), live("gone", "Gone", 9, 5), live("new", "New", 1, 5)])).unwrap();
+    assert_eq!(result.added, 1);
+    drop(db);
+    fs::remove_dir_all(&path).unwrap();
+}
+
+/// A reel, which has a caption instead of a title.
+fn reel(id: &str, caption: &str, back: u64, views: i64) -> Upload {
+    Upload {
+        url: format!("https://www.instagram.com/reel/{id}/"),
+        title: title(caption).unwrap_or_else(|| "Reel".into()),
+        titled: false,
+        description: caption.into(),
+        ..live(id, "", back, views)
+    }
+}
+
+/// The workspace of `connected` with Instagram connected too. Returns the ids of both channels.
+fn with_instagram() -> (Fixture, String, String) {
+    let (db, youtube, project) = connected();
+    let instagram = db.load().unwrap().channels.iter().find(|c| c.platform == "instagram").unwrap().id.clone();
+    let account = Account { id: "1784".into(), title: "Golby".into(), handle: "@golby".into(), ..Default::default() };
+    db.link_account(&instagram, &account, Some(&project)).unwrap();
+    (db, youtube, instagram)
+}
+
+#[test]
+fn the_same_short_on_two_platforms_is_one_video() {
+    let (db, youtube, instagram) = with_instagram();
+    let long = Upload { short: false, ..live("long", "Hrad za 24 hodin!", 2, 900) };
+    db.apply(&youtube, &fetched(vec![live("yt", "Hrad za 24 hodin #shorts", 3, 100), long, live("old", "Můj nový dům v lese", 90, 10)])).unwrap();
+    let reels = || {
+        let mut data = fetched(vec![
+            reel("AAA", "Hrad za 24 hodin 🏰 sleduj mě pro další #minecraft", 2, 700),
+            reel("BBB", "Můj nový dům v lese", 1, 50),
+            reel("CCC", "Hrad za 24 hodin 🏰", 1, 20),
+            Upload { state: State::Live { at: at(5), listed: false }, short: false, ..reel("PHOTO", "Jen fotka", 5, 3) },
+        ]);
+        data.totals.insert("AAA".into(), Totals { saves: Some(12), shares: Some(3), ..Default::default() });
+        data.followers = vec![(day(2), 480), (day(1), 490)];
+        data.account.followers = Some(500);
+        data
+    };
+    let result = db.apply(&instagram, &reels()).unwrap();
+    assert_eq!((result.added, result.linked), (3, 0));
+    let found = posts(&db);
+    assert!(!found.contains_key("PHOTO"));
+    // Three months apart, so it's a new video. The second reel of the castle gets its own too.
+    let of = |id: &str| found[id].video_id.clone();
+    assert_ne!(of("BBB"), of("old"));
+    assert!(of("AAA") != of("CCC") && of("AAA") != of("long") && of("CCC") != of("long"));
+    let shared = [of("AAA"), of("CCC")].contains(&of("yt"));
+    assert!(shared, "one of the reels belongs to the Short");
+    assert_eq!(db.load().unwrap().videos.len(), 5);
+    let saved = numbers(&db, &found["AAA"].id);
+    assert_eq!((saved[0].views, saved[0].saves, saved[0].shares), (Some(700), Some(12), Some(3)));
+    let followers: Vec<_> = db.load().unwrap().channel_numbers.iter().filter(|n| n.channel_id == instagram).map(|n| n.followers).collect();
+    assert_eq!(followers, [480, 490, 500]);
+    // Nothing changes on the next sync, and a disconnect leaves YouTube alone.
+    let again = db.apply(&instagram, &reels()).unwrap();
+    assert_eq!((again.added, again.linked, db.load().unwrap().posts.len()), (0, 0, 6));
+    db.unlink_account(&instagram).unwrap();
+    assert!(numbers(&db, &found["AAA"].id).is_empty() && !numbers(&db, &found["yt"].id).is_empty());
+    assert!(db.load().unwrap().channel_numbers.iter().all(|n| n.channel_id == youtube));
+}
+
+#[test]
+fn a_short_uploaded_after_its_reel_joins_it() {
+    let (db, youtube, instagram) = with_instagram();
+    db.apply(&instagram, &fetched(vec![reel("AAA", "Hrad za 24 hodin a co se stalo potom #minecraft\nSleduj mě", 1, 700)])).unwrap();
+    db.apply(&youtube, &fetched(vec![live("yt", "Hrad za 24 hodin", 0, 100), live("part", "Hrad", 0, 5)])).unwrap();
+    let found = posts(&db);
+    assert_eq!(found["yt"].video_id, found["AAA"].video_id);
+    assert_ne!(found["part"].video_id, found["AAA"].video_id);
+    // The video keeps the name it had, and so does each post.
+    let video = db.load().unwrap().videos.into_iter().find(|v| v.id == found["yt"].video_id).unwrap();
+    assert_eq!((video.title.as_str(), video.stage.as_str()), ("Hrad za 24 hodin a co se stalo potom", "posted"));
+    assert_eq!((found["yt"].title.as_str(), found["yt"].status.as_str()), ("Hrad za 24 hodin", "posted"));
+}
+
+#[test]
+fn a_planned_reel_is_found_by_its_caption_or_link() {
+    let (db, _, instagram) = with_instagram();
+    for id in ["a", "b", "c"] {
+        db.save_video(&video(id)).unwrap();
+    }
+    let mine = |id: &str, video: &str, status: &str, title: &str, caption: &str, url: &str| Post {
+        title: title.into(),
+        caption: caption.into(),
+        url: url.into(),
+        ..post(id, video, &instagram, status)
+    };
+    db.save_post(&mine("p1", "a", "planned", "", "Tohle nikdo nečekal!\n\n#minecraft #hrad", "")).unwrap();
+    db.save_post(&mine("p2", "b", "planned", "Stavba mostu přes řeku", "", "")).unwrap();
+    db.save_post(&mine("p3", "c", "posted", "", "", "https://instagram.com/p/PHOTO?igsh=1")).unwrap();
+    let photo = Upload { state: State::Live { at: at(5), listed: false }, short: false, ..reel("PHOTO", "Jen fotka", 5, 3) };
+    let result = db
+        .apply(&instagram, &fetched(vec![reel("AAA", "Tohle nikdo nečekal 😱\n#minecraft", 0, 7), reel("BBB", "Stavba mostu přes řeku trvala věčnost", 0, 8), photo]))
+        .unwrap();
+    assert_eq!((result.added, result.linked), (0, 3));
+    let found = posts(&db);
+    assert_eq!([&found["AAA"].id, &found["BBB"].id, &found["PHOTO"].id], ["p1", "p2", "p3"]);
+    assert_eq!((found["BBB"].title.as_str(), found["BBB"].status.as_str()), ("Stavba mostu přes řeku", "posted"));
+    assert_eq!((found["AAA"].title.as_str(), found["PHOTO"].url.as_str()), ("Tohle nikdo nečekal 😱", "https://instagram.com/p/PHOTO?igsh=1"));
+}
+
+#[test]
+fn a_caption_gives_a_title() {
+    assert_eq!(title("Hrad za 24 hodin 🏰 #minecraft #hrad\nSleduj"), Some("Hrad za 24 hodin 🏰".into()));
+    assert_eq!(title("#minecraft\n🔥🔥\nStavím #hrad dnes"), Some("Stavím #hrad dnes".into()));
+    assert_eq!((title(""), title("#jen #hashtagy")), (None, None));
+    let long = title(&"slovo ".repeat(30)).unwrap();
+    assert!(long.ends_with("slovo…") && long.chars().count() <= 81, "{long}");
 }
 
 #[test]

@@ -2,11 +2,13 @@ mod commands;
 mod db;
 mod error;
 mod google;
+mod http;
+mod instagram;
 mod models;
+mod platform;
 mod secrets;
 mod store;
 mod sync;
-
 mod youtube;
 
 #[cfg(test)]
@@ -18,15 +20,16 @@ use std::path::PathBuf;
 
 use db::Db;
 use google::Google;
+use instagram::Instagram;
 use tauri::Manager;
 
-/// A test run keeps its data somewhere else and may talk to a stand-in for Google on this PC.
+/// A test run keeps its data somewhere else and may talk to stand-ins for Google and Meta on this PC.
 fn test_dir() -> Option<PathBuf> {
     std::env::var_os("FOLLOWME_DATA_DIR").map(PathBuf::from)
 }
 
-fn test_server() -> Option<String> {
-    std::env::var("FOLLOWME_GOOGLE_URL").ok().filter(|url| test_dir().is_some() && url.starts_with("http://127.0.0.1:"))
+fn test_server(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|url| test_dir().is_some() && url.starts_with("http://127.0.0.1:"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -53,7 +56,10 @@ pub fn run() {
                 eprintln!("The daily backup failed: {error}");
             }
             app.manage(db);
-            app.manage(Google::new(test_dir().is_some(), test_server()));
+            let test = test_dir().is_some();
+            app.manage(Google::new(test, test_server("FOLLOWME_GOOGLE_URL")));
+            app.manage(Instagram::new(test, test_server("FOLLOWME_META_URL")));
+            app.manage(commands::Syncing::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -86,9 +92,12 @@ pub fn run() {
             commands::youtube_sign_in,
             commands::youtube_cancel,
             commands::youtube_connect,
-            commands::youtube_sync,
-            commands::youtube_set_project,
-            commands::youtube_disconnect,
+            commands::instagram_sign_in,
+            commands::instagram_cancel,
+            commands::instagram_connect,
+            commands::sync_channel,
+            commands::set_link_project,
+            commands::disconnect_channel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FollowMe");

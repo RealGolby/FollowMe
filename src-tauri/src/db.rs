@@ -9,8 +9,12 @@ use rusqlite::{Connection, OpenFlags, params};
 use crate::error::{AppError, Result, invalid};
 use crate::models::BackupFile;
 
-const MIGRATIONS: &[&str] =
-    &[include_str!("../migrations/001_initial.sql"), include_str!("../migrations/002_youtube.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/001_initial.sql"),
+    include_str!("../migrations/002_youtube.sql"),
+    include_str!("../migrations/003_links.sql"),
+    include_str!("../migrations/004_script_text.sql"),
+];
 /// Marks a SQLite file as a FollowMe workspace, so a restore cannot load something else.
 const APPLICATION_ID: i64 = 0x464D_4531;
 const DAILY_BACKUPS_KEPT: usize = 14;

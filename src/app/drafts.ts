@@ -1,4 +1,4 @@
-import { emptyScene, newId, type Post, type Script, type Todo, type Video } from "@/domain/types";
+import { newId, type Post, type Script, type Todo, type Video } from "@/domain/types";
 import { openOverlay } from "./store";
 
 export const draftVideo = (projectId: string | null): Video => ({
@@ -21,11 +21,12 @@ export const draftTodo = (title: string, videoId: string | null, dueDate: string
   doneAt: null,
 });
 
-export const draftScript = (videoId: string, language: string, scenes = [emptyScene()]): Script => ({
+export const draftScript = (videoId: string, language: string): Script => ({
   id: newId(),
   videoId,
   language,
-  scenes,
+  text: "",
+  scenes: [],
 });
 
 export function newPost(video: Video, channelId: string, caption = "") {

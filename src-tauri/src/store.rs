@@ -110,10 +110,10 @@ impl Db {
                     })
                 },
             )?,
-            scripts: list(&conn, "SELECT id, video_id, language, updated_at FROM scripts ORDER BY rowid", |r| {
+            scripts: list(&conn, "SELECT id, video_id, language, updated_at, text FROM scripts ORDER BY rowid", |r| {
                 let id: String = r.get(0)?;
                 let scenes = scenes.remove(&id).unwrap_or_default();
-                Ok(Script { id, video_id: r.get(1)?, language: r.get(2)?, updated_at: r.get(3)?, scenes })
+                Ok(Script { id, video_id: r.get(1)?, language: r.get(2)?, updated_at: r.get(3)?, text: r.get(4)?, scenes })
             })?,
             todos: list(&conn, "SELECT id, title, video_id, due_date, done_at, created_at FROM todos ORDER BY created_at, rowid", |r| {
                 Ok(Todo {
@@ -168,7 +168,7 @@ impl Db {
             channel_numbers: list(&conn, "SELECT channel_id, day, followers FROM channel_numbers ORDER BY channel_id, day", |r| {
                 Ok(ChannelNumbers { channel_id: r.get(0)?, day: r.get(1)?, followers: r.get(2)? })
             })?,
-            youtube: crate::sync::links(&conn)?,
+            links: crate::sync::links(&conn)?,
         })
     }
 
@@ -277,9 +277,9 @@ impl Db {
             }
             let now = now();
             conn.execute(
-                "INSERT INTO scripts (id, video_id, language, updated_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET language = ?3, updated_at = ?4",
-                params![s.id, s.video_id, language, now],
+                "INSERT INTO scripts (id, video_id, language, updated_at, text) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET language = ?3, updated_at = ?4, text = ?5",
+                params![s.id, s.video_id, language, now, s.text],
             )?;
             conn.execute("DELETE FROM scenes WHERE script_id = ?1", [&s.id])?;
             for (position, scene) in s.scenes.iter().enumerate() {

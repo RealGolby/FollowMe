@@ -1,4 +1,7 @@
-import { emptyScene, type Scene } from "./types";
+import { emptyScene, type Scene, type Script } from "./types";
+
+/** A script is one text. Only when it was split into scenes, those hold everything and the text is empty. */
+export type Content = Pick<Script, "text" | "scenes">;
 
 /** An unhurried voice-over speed. Fast Shorts run nearer 180. */
 const WORDS_PER_MINUTE = 150;
@@ -12,29 +15,49 @@ export function formatDuration(total: number) {
   return rest ? `${Math.floor(total / 60)} min ${rest} s` : `${total / 60} min`;
 }
 
-export const scriptWords = (scenes: Scene[]) => scenes.reduce((sum, s) => sum + countWords(s.spoken), 0);
+/** A note inside a script, like "(cut)" or "[big text]". It stays on one line and isn't read aloud. */
+export const NOTE = /(\([^()\n]*\)|\[[^[\]\n]*\])/;
+const NOTE_LINES = new RegExp(`^[ \\t]*(?:${NOTE.source}[ \\t]*)+(?:\\n|$)`, "gm");
+const NOTES = new RegExp(`[ \\t]*${NOTE.source}`, "g");
+
+export const withoutNotes = (text: string) =>
+  text
+    .replace(/\r\n?/g, "\n")
+    .replace(NOTE_LINES, "")
+    .replace(NOTES, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
 export const sceneIsEmpty = (s: Scene) => !(s.spoken + s.visual + s.onScreen).trim();
 
-export const spokenText = (scenes: Scene[]) =>
-  scenes
-    .map((s) => s.spoken.trim())
-    .filter(Boolean)
-    .join("\n\n");
+/** Everything as one text. Scenes are parted by a blank line, with their notes in brackets. */
+export const written = ({ text, scenes }: Content) =>
+  scenes.length
+    ? scenes
+        .filter((s) => !sceneIsEmpty(s))
+        .map((s) =>
+          [s.spoken.trim(), s.visual.trim() && `(${s.visual.trim()})`, s.onScreen.trim() && `[${s.onScreen.trim()}]`]
+            .filter(Boolean)
+            .join("\n"),
+        )
+        .join("\n\n")
+    : text.trim();
 
-export const fullText = (scenes: Scene[]) =>
-  scenes
-    .filter((s) => !sceneIsEmpty(s))
-    .map((s, i) =>
-      [
-        `Scene ${i + 1}`,
-        s.spoken.trim(),
-        s.visual.trim() && `Picture: ${s.visual.trim()}`,
-        s.onScreen.trim() && `On-screen text: ${s.onScreen.trim()}`,
-      ]
+/** Only what you say. */
+export const spokenText = ({ text, scenes }: Content) =>
+  scenes.length
+    ? scenes
+        .map((s) => withoutNotes(s.spoken))
         .filter(Boolean)
-        .join("\n"),
-    )
-    .join("\n\n");
+        .join("\n\n")
+    : withoutNotes(text);
+
+export const scriptWords = (content: Content) => countWords(spokenText(content));
+
+export function lengthLabel(content: Content) {
+  const words = scriptWords(content);
+  return `${words} ${words === 1 ? "word" : "words"}, about ${formatDuration(seconds(words))}`;
+}
 
 /** A blank line starts a new scene. */
 export const splitScenes = (text: string): Scene[] =>

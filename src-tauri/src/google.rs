@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
-use ureq::http::Response;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use url::Url;
 
 use crate::error::{AppError, Result, invalid};
+use crate::http::{agent, read};
+use crate::platform::Account;
 use crate::secrets::Secrets;
 
+const NAME: &str = "Google";
 const CLIENT_KEY: &str = "google-client";
 /// Read-only on purpose. FollowMe can't change anything on a channel.
 const SCOPES: [&str; 2] =
@@ -44,7 +45,7 @@ struct Urls {
 pub struct Pending {
     pub channel_id: String,
     pub refresh_token: String,
-    pub account: crate::youtube::Account,
+    pub account: Account,
 }
 
 pub struct Google {
@@ -55,8 +56,6 @@ pub struct Google {
     /// Counts sign-ins. A newer one, or a cancel, ends the one before it.
     attempt: AtomicU64,
     pub pending: Mutex<Option<Pending>>,
-    /// Two syncs at once would import the same video twice.
-    pub syncing: Mutex<()>,
 }
 
 pub struct Tokens {
@@ -83,22 +82,13 @@ impl Google {
                 reports: "https://youtubeanalytics.googleapis.com/v2/reports".into(),
             },
         };
-        // Windows' own TLS and certificates, so antivirus and company proxies keep working.
-        let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
-        let config = Agent::config_builder()
-            .tls_config(tls)
-            .https_only(test_server.is_none())
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
         Self {
-            agent: config.into(),
+            agent: agent(test_server.is_some()),
             urls,
             test: test_server.is_some(),
             secrets: Secrets::new(test),
             attempt: AtomicU64::new(0),
             pending: Mutex::new(None),
-            syncing: Mutex::new(()),
         }
     }
 
@@ -225,7 +215,7 @@ impl Google {
     /// A fresh short-lived token for one channel.
     pub fn access(&self, channel_id: &str) -> Result<String> {
         let Some(refresh) = self.secrets.get(&format!("youtube:{channel_id}"))? else {
-            return Err(AppError::SignedOut);
+            return Err(AppError::SignedOut(NAME));
         };
         let client = self.client()?;
         let answer = self.token(&[
@@ -244,18 +234,18 @@ impl Google {
     /// Ends the sign-in at Google. It may already have ended there, which is just as good.
     pub fn revoke(&self, channel_id: &str) -> Result<()> {
         if let Some(token) = self.secrets.get(&format!("youtube:{channel_id}"))? {
-            read(self.agent.post(&self.urls.revoke).send_form([("token", token.as_str())]))?;
+            read(NAME, self.agent.post(&self.urls.revoke).send_form([("token", token.as_str())]))?;
         }
         self.delete_token(channel_id)
     }
 
     fn token(&self, form: &[(&str, &str)]) -> Result<Value> {
-        let (status, answer) = read(self.agent.post(&self.urls.token).send_form(form.iter().copied()))?;
+        let (status, answer) = read(NAME, self.agent.post(&self.urls.token).send_form(form.iter().copied()))?;
         if status == 200 {
             return Ok(answer);
         }
         match answer["error"].as_str().unwrap_or("") {
-            "invalid_grant" => Err(AppError::SignedOut),
+            "invalid_grant" => Err(AppError::SignedOut(NAME)),
             "invalid_client" | "unauthorized_client" | "deleted_client" => {
                 invalid("Google doesn't know this client ID and secret. Set up Google access again in Settings.")
             }
@@ -273,7 +263,7 @@ impl Google {
 
     fn get(&self, url: &str, api: &str, access: &str, query: &[(&str, &str)]) -> Result<Value> {
         let request = self.agent.get(url).query_pairs(query.iter().copied()).header("Authorization", format!("Bearer {access}"));
-        let (status, answer) = read(request.call())?;
+        let (status, answer) = read(NAME, request.call())?;
         let error = &answer["error"];
         let is = |reason: &str| {
             let lists = [&error["errors"], &error["details"]];
@@ -281,7 +271,7 @@ impl Google {
         };
         match status {
             200 => Ok(answer),
-            401 => Err(AppError::SignedOut),
+            401 => Err(AppError::SignedOut(NAME)),
             404 => Err(AppError::NotFound),
             _ if is("accessNotConfigured") || is("SERVICE_DISABLED") => {
                 invalid(format!("Turn on the {api} in your Google project, wait a few minutes and sync again."))
@@ -300,13 +290,6 @@ fn tokens(answer: &Value) -> Result<Tokens> {
         Some(access) => Ok(Tokens { access, refresh: text("refresh_token") }),
         None => invalid("Google's answer had no sign-in in it. Try again."),
     }
-}
-
-fn read(result: std::result::Result<Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value)> {
-    let mut response = result.map_err(|_| AppError::Offline)?;
-    let status = response.status().as_u16();
-    let body = response.body_mut().read_to_string().map_err(|_| AppError::Offline)?;
-    Ok((status, serde_json::from_str(&body).unwrap_or_default()))
 }
 
 /// None for requests that aren't Google's answer, such as the browser asking for an icon.

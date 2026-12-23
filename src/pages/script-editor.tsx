@@ -1,56 +1,56 @@
-import { BookOpen, ClipboardPaste, Copy, CopyPlus, Ellipsis, Plus, Trash2, ArrowDown, ArrowUp } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  AlignLeft,
+  ArrowDown,
+  ArrowUp,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Ellipsis,
+  Plus,
+  Rows3,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAutosave } from "@/app/autosave";
 import { draftScript } from "@/app/drafts";
 import { copyText, deleteScript, moveVideo, saveScript, useIndex } from "@/app/store";
 import {
   countWords,
-  formatDuration,
-  fullText,
+  lengthLabel,
   sceneIsEmpty,
-  scriptWords,
   seconds,
   splitScenes,
   spokenText,
+  withoutNotes,
+  written,
+  type Content,
 } from "@/domain/script";
 import { emptyScene, languageName, LANGUAGES, newId, type Scene, type Script, type Video } from "@/domain/types";
-import { Reader } from "@/pages/reader";
+import { ReadAndCopy } from "@/pages/reader";
 import { ActionMenu, Button, Confirm, Dialog, GrowingText, IconButton } from "@/ui/kit";
 
 export function ScriptEditor({ video, language }: { video: Video; language?: string }) {
   const { scriptsByVideo, channel, postsByVideo } = useIndex();
   const scripts = scriptsByVideo.get(video.id) ?? [];
   const [chosen, setChosen] = useState(language);
-  const active = scripts.find((s) => s.language === chosen) ?? scripts[0];
-  const missing = Object.keys(LANGUAGES).filter((code) => !scripts.some((s) => s.language === code));
+  const [deleted, setDeleted] = useState(0);
   // The language of a planned channel is the likeliest one to write in first.
-  const planned = (postsByVideo.get(video.id) ?? []).map((p) => channel.get(p.channelId)?.language).filter(Boolean);
-  const first = [...new Set([...planned, "cs", "en"])].slice(0, 2) as string[];
+  const planned = (postsByVideo.get(video.id) ?? []).map((p) => channel.get(p.channelId)?.language).find(Boolean);
+  const code = chosen ?? scripts[0]?.language ?? planned ?? "cs";
+  // Ready to type in, but saved only with the first words. A deleted script leaves a new page behind.
+  const draft = useMemo(() => draftScript(video.id, code), [video.id, code, deleted]);
+  const saved = scripts.find((s) => s.language === code);
+  const active = saved ?? draft;
+  const open = [...new Set([...scripts.map((s) => s.language), code])];
+  const missing = Object.keys(LANGUAGES).filter((l) => !open.includes(l));
 
-  function start(code: string) {
-    void saveScript(draftScript(video.id, code));
-    if (video.stage === "idea") void moveVideo(video.id, "script", null);
-    setChosen(code);
+  function save(script: Script) {
+    const isNew = !scripts.some((s) => s.id === script.id);
+    void saveScript(script);
+    if (isNew && video.stage === "idea") void moveVideo(video.id, "script", null);
   }
 
-  if (!active) {
-    return (
-      <section className="surface px-7 py-9">
-        <h2 className="text-lg">Start the script</h2>
-        <p className="mt-1 max-w-md text-soft">
-          Write it scene by scene: what you say, what we see and the text on screen. You can add another language later.
-        </p>
-        <div className="mt-5 flex gap-2">
-          {first.map((code, i) => (
-            <Button key={code} tone={i === 0 ? "primary" : undefined} onClick={() => start(code)}>
-              Write in {languageName(code)}
-            </Button>
-          ))}
-        </div>
-      </section>
-    );
-  }
   return (
     <ScriptBody
       key={active.id}
@@ -58,9 +58,9 @@ export function ScriptEditor({ video, language }: { video: Video; language?: str
       title={video.title}
       tabs={
         <div className="segmented" role="group" aria-label="Script language">
-          {scripts.map((s) => (
-            <button key={s.id} type="button" aria-pressed={s === active} onClick={() => setChosen(s.language)}>
-              {languageName(s.language)}
+          {open.map((l) => (
+            <button key={l} type="button" aria-pressed={l === code} onClick={() => setChosen(l)}>
+              {languageName(l)}
             </button>
           ))}
           {missing.length > 0 && (
@@ -70,24 +70,27 @@ export function ScriptEditor({ video, language }: { video: Video; language?: str
                   <Plus size={15} />
                 </button>
               }
-              entries={missing.map((code) => ({ label: languageName(code), icon: Plus, onSelect: () => start(code) }))}
+              entries={missing.map((l) => ({ label: languageName(l), icon: Plus, onSelect: () => setChosen(l) }))}
             />
           )}
         </div>
       }
-      onCopyTo={missing.map((code) => ({
-        code,
-        run: (scenes: Scene[]) => {
-          void saveScript(
-            draftScript(
-              video.id,
-              code,
-              scenes.map((s) => ({ ...s, id: newId() })),
-            ),
-          );
-          setChosen(code);
+      onSave={save}
+      onDuplicate={missing.map((l) => ({
+        label: `Duplicate as ${languageName(l)}`,
+        run: ({ text, scenes }) => {
+          save({ ...draftScript(video.id, l), text, scenes: scenes.map((s) => ({ ...s, id: newId() })) });
+          setChosen(l);
         },
       }))}
+      onDelete={
+        saved &&
+        (() => {
+          void deleteScript(saved.id);
+          setChosen(undefined);
+          setDeleted(deleted + 1);
+        })
+      }
     />
   );
 }
@@ -96,21 +99,119 @@ function ScriptBody({
   script,
   title,
   tabs,
-  onCopyTo,
+  onSave,
+  onDuplicate,
+  onDelete,
 }: {
   script: Script;
   title: string;
-  tabs: React.ReactNode;
-  onCopyTo: { code: string; run: (scenes: Scene[]) => void }[];
+  tabs: ReactNode;
+  onSave: (script: Script) => void;
+  onDuplicate: { label: string; run: (content: Content) => void }[];
+  onDelete?: () => void;
 }) {
-  const [scenes, setScenes, flush] = useAutosave(
-    script.scenes.length ? script.scenes : [emptyScene()],
-    (next) => void saveScript({ ...script, scenes: next }),
+  const [content, setContent, flush] = useAutosave<Content>({ text: script.text, scenes: script.scenes }, (next) =>
+    onSave({ ...script, ...next }),
   );
+  const { text, scenes } = content;
+  const [dialog, setDialog] = useState<"paste" | "delete" | null>(null);
+
+  return (
+    <section onBlur={flush}>
+      <header className="mb-4 flex flex-wrap items-center gap-2">
+        {tabs}
+        <span className="tabular mr-auto ml-2 text-soft">{lengthLabel(content)}</span>
+        <ReadAndCopy title={title} language={script.language} content={content} />
+        <ActionMenu
+          trigger={
+            <IconButton label="Script actions">
+              <Ellipsis size={18} />
+            </IconButton>
+          }
+          entries={[
+            ...(scenes.length
+              ? [
+                  {
+                    label: "Turn into one text",
+                    icon: AlignLeft,
+                    onSelect: () => setContent({ text: written(content), scenes: [] }),
+                  },
+                  { label: "Paste a script", icon: ClipboardPaste, onSelect: () => setDialog("paste") },
+                  {
+                    label: "Copy with notes",
+                    icon: Copy,
+                    onSelect: () => void copyText(written(content), "Script"),
+                  },
+                ]
+              : [
+                  {
+                    label: "Copy without notes",
+                    icon: Copy,
+                    onSelect: () => void copyText(spokenText(content), "Spoken text"),
+                  },
+                  {
+                    label: "Split into scenes",
+                    icon: Rows3,
+                    onSelect: () => {
+                      const split = splitScenes(text);
+                      setContent({ text: "", scenes: split.length ? split : [emptyScene()] });
+                    },
+                  },
+                ]),
+            ...onDuplicate.map(({ label, run }) => ({ label, icon: CopyPlus, onSelect: () => run(content) })),
+            ...(onDelete
+              ? [null, { label: "Delete this version…", icon: Trash2, onSelect: () => setDialog("delete") }]
+              : []),
+          ]}
+        />
+      </header>
+      {scenes.length ? (
+        <SceneList
+          scenes={scenes}
+          language={script.language}
+          onChange={(next) => setContent({ text: "", scenes: next })}
+        />
+      ) : (
+        <textarea
+          className="surface script-text"
+          lang={script.language}
+          aria-label="Script"
+          placeholder="Write or paste your script. Notes in (brackets) don't count towards the length."
+          value={text}
+          onChange={(e) => setContent({ text: e.target.value, scenes: [] })}
+        />
+      )}
+      {dialog === "paste" && (
+        <PasteDialog
+          onClose={() => setDialog(null)}
+          onPaste={(added) => setContent({ text: "", scenes: [...scenes.filter((s) => !sceneIsEmpty(s)), ...added] })}
+        />
+      )}
+      {dialog === "delete" && onDelete && (
+        <Confirm
+          title={`Delete the ${languageName(script.language)} script?`}
+          description="Everything written in this version is deleted. Other languages stay."
+          action="Delete script"
+          onClose={() => setDialog(null)}
+          onConfirm={onDelete}
+        />
+      )}
+    </section>
+  );
+}
+
+/** What you say, what we see and the text on screen, scene by scene. */
+function SceneList({
+  scenes,
+  language,
+  onChange,
+}: {
+  scenes: Scene[];
+  language: string;
+  onChange: (scenes: Scene[]) => void;
+}) {
   const [focus, setFocus] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"read" | "paste" | "delete" | null>(null);
   const list = useRef<HTMLDivElement>(null);
-  const words = scriptWords(scenes);
 
   useEffect(() => {
     if (!focus) return;
@@ -119,63 +220,27 @@ function ScriptBody({
   }, [focus]);
 
   const edit = (id: string, patch: Partial<Scene>) =>
-    setScenes(scenes.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    onChange(scenes.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   function insert(index: number, scene = emptyScene()) {
-    setScenes([...scenes.slice(0, index), scene, ...scenes.slice(index)]);
+    onChange([...scenes.slice(0, index), scene, ...scenes.slice(index)]);
     setFocus(scene.id);
   }
   function remove(index: number) {
     const rest = scenes.filter((_, i) => i !== index);
-    setScenes(rest.length ? rest : [emptyScene()]);
+    onChange(rest.length ? rest : [emptyScene()]);
     setFocus(rest[Math.max(0, index - 1)]?.id ?? null);
   }
   function swap(a: number, b: number) {
     const next = [...scenes];
     [next[a], next[b]] = [next[b]!, next[a]!];
-    setScenes(next);
+    onChange(next);
   }
 
   return (
-    <section onBlur={flush}>
-      <header className="mb-4 flex flex-wrap items-center gap-2">
-        {tabs}
-        <span className="tabular mr-auto ml-2 text-soft">
-          {words} {words === 1 ? "word" : "words"}, about {formatDuration(seconds(words))}
-        </span>
-        <Button small disabled={!words} onClick={() => setDialog("read")}>
-          <BookOpen size={15} />
-          Read
-        </Button>
-        <Button small disabled={!words} onClick={() => void copyText(spokenText(scenes), "Spoken lines")}>
-          <Copy size={15} />
-          Copy lines
-        </Button>
-        <ActionMenu
-          trigger={
-            <IconButton label="Script actions">
-              <Ellipsis size={18} />
-            </IconButton>
-          }
-          entries={[
-            { label: "Paste a script", icon: ClipboardPaste, onSelect: () => setDialog("paste") },
-            {
-              label: "Copy with scene notes",
-              icon: Copy,
-              onSelect: () => void copyText(`${title}\n\n${fullText(scenes)}`, "Script"),
-            },
-            ...onCopyTo.map(({ code, run }) => ({
-              label: `Duplicate as ${languageName(code)}`,
-              icon: CopyPlus,
-              onSelect: () => run(scenes),
-            })),
-            null,
-            { label: "Delete this version…", icon: Trash2, onSelect: () => setDialog("delete") },
-          ]}
-        />
-      </header>
+    <>
       <div ref={list}>
         {scenes.map((scene, i) => {
-          const count = countWords(scene.spoken);
+          const count = countWords(withoutNotes(scene.spoken));
           return (
             <article key={scene.id} data-scene={scene.id} className="surface scene" aria-label={`Scene ${i + 1}`}>
               <span className="tabular pt-[3px] text-center text-[15px] font-bold text-faint">
@@ -185,7 +250,7 @@ function ScriptBody({
               <div className="min-w-0">
                 <GrowingText
                   className="spoken"
-                  lang={script.language}
+                  lang={language}
                   aria-label={`Scene ${i + 1}, spoken`}
                   placeholder={i === 0 ? "The hook. What do you say in the first three seconds?" : "What do you say?"}
                   value={scene.spoken}
@@ -203,7 +268,7 @@ function ScriptBody({
                 <div className="mt-2.5 grid grid-cols-2 gap-2">
                   <GrowingText
                     className="note"
-                    lang={script.language}
+                    lang={language}
                     aria-label={`Scene ${i + 1}, picture`}
                     placeholder="What we see"
                     value={scene.visual}
@@ -211,7 +276,7 @@ function ScriptBody({
                   />
                   <GrowingText
                     className="note"
-                    lang={script.language}
+                    lang={language}
                     aria-label={`Scene ${i + 1}, on-screen text`}
                     placeholder="Text on screen"
                     value={scene.onScreen}
@@ -241,25 +306,7 @@ function ScriptBody({
         <Plus size={16} />
         Add a scene
       </Button>
-      {dialog === "read" && (
-        <Reader title={title} language={script.language} scenes={scenes} onClose={() => setDialog(null)} />
-      )}
-      {dialog === "paste" && (
-        <PasteDialog
-          onClose={() => setDialog(null)}
-          onPaste={(added) => setScenes([...scenes.filter((s) => !sceneIsEmpty(s)), ...added])}
-        />
-      )}
-      {dialog === "delete" && (
-        <Confirm
-          title={`Delete the ${languageName(script.language)} script?`}
-          description="Every scene in this version is deleted. Other languages stay."
-          action="Delete script"
-          onClose={() => setDialog(null)}
-          onConfirm={() => void deleteScript(script.id)}
-        />
-      )}
-    </section>
+    </>
   );
 }
 

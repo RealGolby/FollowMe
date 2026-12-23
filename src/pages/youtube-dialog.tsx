@@ -1,28 +1,19 @@
 import { Channel as Pipe, invoke } from "@tauri-apps/api/core";
-import { Copy, ExternalLink, FileKey2, LoaderCircle } from "lucide-react";
+import { Copy, FileKey2, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { act, closeOverlay, copyText, errorText, useIndex, useWorkspace, write } from "@/app/store";
-import { syncYoutube } from "@/app/youtube";
-import { formatNumber } from "@/domain/numbers";
+import { act, closeOverlay, copyText, errorText } from "@/app/store";
+import { syncChannels } from "@/app/sync";
 import type { Channel } from "@/domain/types";
-import { suggestProject } from "@/domain/youtube";
-import { Button, Dialog, Field, PlatformGlyph } from "@/ui/kit";
-
-interface Account {
-  youtubeId: string;
-  title: string;
-  handle: string;
-  subscribers: number | null;
-  videos: number;
-}
+import { ConfirmAccount, WebPage, type Account } from "@/ui/confirm-account";
+import { Button, Dialog, Field } from "@/ui/kit";
 
 type Step =
   { name: "setup" } | { name: "start" } | { name: "waiting"; link?: string } | { name: "confirm"; account: Account };
 
-export function YoutubeDialog({ channelId, setup }: { channelId: string; setup?: boolean }) {
-  const channel = useIndex().channel.get(channelId)!;
+export function YoutubeDialog({ channel, setup }: { channel: Channel; setup?: boolean }) {
+  const channelId = channel.id;
   const [step, setStep] = useState<Step | null>(setup ? { name: "setup" } : null);
   const [error, setError] = useState("");
   /** Goes up with every new attempt, so the answer to a cancelled one is ignored. */
@@ -54,15 +45,15 @@ export function YoutubeDialog({ channelId, setup }: { channelId: string; setup?:
       if (mine === attempt.current) setStep({ name: "waiting", link: url });
     };
     try {
-      const { account, again } = await invoke<{ account: Account; again: boolean }>("youtube_sign_in", {
+      const { accounts, again } = await invoke<{ accounts: Account[]; again: boolean }>("youtube_sign_in", {
         channelId,
         link,
       });
       if (mine !== attempt.current) return;
       if (again) {
         closeOverlay();
-        void syncYoutube([channelId]);
-      } else setStep({ name: "confirm", account });
+        void syncChannels([channelId]);
+      } else setStep({ name: "confirm", account: accounts[0]! });
     } catch (problem) {
       if (mine !== attempt.current) return;
       setError(errorText(problem));
@@ -115,7 +106,13 @@ export function YoutubeDialog({ channelId, setup }: { channelId: string; setup?:
         </>
       )}
       {step.name === "confirm" && (
-        <ConfirmChannel channel={channel} account={step.account} onOther={() => void signIn()} />
+        <ConfirmAccount
+          channel={channel}
+          accounts={[step.account]}
+          command="youtube_connect"
+          other="Pick another channel"
+          onOther={() => void signIn()}
+        />
       )}
     </Dialog>
   );
@@ -176,69 +173,11 @@ function Start({
   );
 }
 
-function ConfirmChannel({ channel, account, onOther }: { channel: Channel; account: Account; onOther: () => void }) {
-  const ws = useWorkspace();
-  const [project, setProject] = useState(() => suggestProject(channel, ws) ?? "");
-  const [busy, setBusy] = useState(false);
-  async function connect() {
-    setBusy(true);
-    if (await write("youtube_connect", { channelId: channel.id, projectId: project || null })) {
-      closeOverlay();
-      void syncYoutube([channel.id]);
-    } else setBusy(false);
-  }
-  return (
-    <>
-      <div className="surface flex items-center gap-4 p-4">
-        <PlatformGlyph platform="youtube" size={44} />
-        <div className="min-w-0">
-          <b className="block truncate text-lg">{account.title}</b>
-          <span className="text-soft">
-            {[
-              account.handle,
-              account.subscribers !== null && `${formatNumber(account.subscribers)} subscribers`,
-              `${formatNumber(account.videos)} public videos`,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-        </div>
-      </div>
-      <p className="my-5 text-soft">
-        Its public and scheduled videos are added to FollowMe. Posts you already have here are matched, not doubled.
-      </p>
-      <Field label="Add its videos to">
-        <select className="input" value={project} onChange={(e) => setProject(e.target.value)}>
-          <option value="">No project</option>
-          {ws.projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <div className="mt-6 flex justify-end gap-2">
-        <Button className="mr-auto" disabled={busy} onClick={onOther}>
-          Pick another channel
-        </Button>
-        <Button tone="primary" disabled={busy} onClick={() => void connect()}>
-          Connect and import
-        </Button>
-      </div>
-    </>
-  );
-}
-
 const CONSOLE = "https://console.cloud.google.com";
 
-function Page({ path, children }: { path: string; children: ReactNode }) {
-  return (
-    <Button small className="!justify-start" onClick={() => void act("open_url", { url: CONSOLE + path })}>
-      <ExternalLink size={14} />
-      {children}
-    </Button>
-  );
-}
+const Page = ({ path, children }: { path: string; children: ReactNode }) => (
+  <WebPage url={CONSOLE + path}>{children}</WebPage>
+);
 
 function showError(error: unknown) {
   toast.error(errorText(error));

@@ -31,7 +31,10 @@ commands.allow = [
   "youtube_sign_in",
   "youtube_cancel",
   "youtube_connect",
-  "youtube_sync",
-  "youtube_set_project",
-  "youtube_disconnect",
+  "instagram_sign_in",
+  "instagram_cancel",
+  "instagram_connect",
+  "sync_channel",
+  "set_link_project",
+  "disconnect_channel",
 ]

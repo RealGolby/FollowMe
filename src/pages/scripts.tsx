@@ -1,12 +1,12 @@
 import clsx from "clsx";
-import { BookOpen, Copy, Pencil } from "lucide-react";
+import { Pencil } from "lucide-react";
 import { useState } from "react";
 
-import { copyText, go, useIndex, useInScope, useWorkspace } from "@/app/store";
+import { go, useIndex, useInScope, useWorkspace } from "@/app/store";
 import { formatDay } from "@/domain/dates";
-import { formatDuration, fullText, sceneIsEmpty, scriptWords, seconds, spokenText } from "@/domain/script";
+import { lengthLabel, sceneIsEmpty, spokenText, written } from "@/domain/script";
 import { languageName } from "@/domain/types";
-import { Reader } from "@/pages/reader";
+import { ReadAndCopy, ScriptText } from "@/pages/reader";
 import { Button, Empty, ProjectChip, Segmented } from "@/ui/kit";
 
 export function ScriptsPage() {
@@ -16,7 +16,6 @@ export function ScriptsPage() {
   const [query, setQuery] = useState("");
   const [language, setLanguage] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [reading, setReading] = useState(false);
 
   const mine = scripts
     .filter((s) => inScope(s.videoId))
@@ -26,10 +25,9 @@ export function ScriptsPage() {
   const shown = mine.filter(
     (s) =>
       (language === "all" || s.language === language) &&
-      `${video.get(s.videoId)!.title}\n${fullText(s.scenes)}`.toLowerCase().includes(needle),
+      `${video.get(s.videoId)!.title}\n${written(s)}`.toLowerCase().includes(needle),
   );
   const selected = shown.find((s) => s.id === selectedId) ?? shown[0];
-  const words = selected ? scriptWords(selected.scenes) : 0;
   const title = selected ? video.get(selected.videoId)!.title : "";
 
   return (
@@ -81,9 +79,7 @@ export function ScriptsPage() {
                   onDoubleClick={() => go({ name: "video", id: s.videoId, language: s.language })}
                 >
                   <span className="block leading-snug font-semibold">{source.title}</span>
-                  <span className="mt-1 line-clamp-2 text-[13px] text-soft">
-                    {spokenText(s.scenes) || "Empty script"}
-                  </span>
+                  <span className="mt-1 line-clamp-2 text-[13px] text-soft">{spokenText(s) || "Empty script"}</span>
                   <span className="mt-2 flex gap-3">
                     <ProjectChip project={project.get(source.projectId ?? "")} />
                     <span className="chip text-faint">{languageName(s.language)}</span>
@@ -96,20 +92,9 @@ export function ScriptsPage() {
           <article className="surface px-9 py-7">
             <header className="mb-6 flex flex-wrap items-center gap-2">
               <span className="tabular mr-auto text-soft">
-                {languageName(selected.language)}, {words} words, about {formatDuration(seconds(words))}
+                {languageName(selected.language)}, {lengthLabel(selected)}
               </span>
-              <Button small disabled={!words} onClick={() => setReading(true)}>
-                <BookOpen size={15} />
-                Read
-              </Button>
-              <Button
-                small
-                disabled={!words}
-                onClick={() => void copyText(spokenText(selected.scenes), "Spoken lines")}
-              >
-                <Copy size={15} />
-                Copy lines
-              </Button>
+              <ReadAndCopy key={selected.id} title={title} language={selected.language} content={selected} />
               <Button
                 small
                 tone="primary"
@@ -121,11 +106,18 @@ export function ScriptsPage() {
             </header>
             <h2 className="mb-6 max-w-[34ch] text-2xl leading-tight tracking-tight">{title}</h2>
             <div className="selectable max-w-[68ch]" lang={selected.language}>
+              {selected.text && (
+                <p className="text-[17px] leading-relaxed whitespace-pre-wrap">
+                  <ScriptText>{selected.text}</ScriptText>
+                </p>
+              )}
               {selected.scenes
                 .filter((s) => !sceneIsEmpty(s))
                 .map((s) => (
                   <section key={s.id} className="mb-6">
-                    <p className="text-[17px] leading-relaxed whitespace-pre-wrap">{s.spoken}</p>
+                    <p className="text-[17px] leading-relaxed whitespace-pre-wrap">
+                      <ScriptText>{s.spoken}</ScriptText>
+                    </p>
                     {s.visual && <p className="mt-1 text-[13px] text-faint">We see: {s.visual}</p>}
                     {s.onScreen && <p className="mt-1 text-[13px] text-faint">On screen: {s.onScreen}</p>}
                   </section>
@@ -133,9 +125,6 @@ export function ScriptsPage() {
             </div>
           </article>
         </div>
-      )}
-      {reading && selected && (
-        <Reader title={title} language={selected.language} scenes={selected.scenes} onClose={() => setReading(false)} />
       )}
     </>
   );

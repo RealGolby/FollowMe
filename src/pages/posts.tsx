@@ -6,7 +6,7 @@ import { dayKey, formatMoment, timeKey } from "@/domain/dates";
 import { formatCompact, latest } from "@/domain/numbers";
 import { PLATFORM_LABEL, PLATFORMS, type Platform, type Post } from "@/domain/types";
 import { Button, Empty, IconButton, PlatformGlyph, ProjectChip, Segmented } from "@/ui/kit";
-import { YoutubeStatus } from "@/ui/youtube-status";
+import { SyncStatus } from "@/ui/sync-status";
 
 const FIRST = 60;
 
@@ -34,7 +34,7 @@ export function PostsPage({ channelId }: { channelId?: string }) {
       <header className="page-head">
         {selected && <PlatformGlyph platform={selected.platform} size={40} />}
         <h1>{selected?.name ?? "Posts"}</h1>
-        {selected && <YoutubeStatus channel={selected} />}
+        {selected && <SyncStatus channel={selected} />}
         {selected?.url && (
           <Button onClick={() => void act("open_url", { url: selected.url })}>
             <ExternalLink size={16} />
@@ -94,12 +94,12 @@ function PostList({ title, posts }: { title: string; posts: Post[] }) {
 }
 
 export function PostRow({ post }: { post: Post }) {
-  const { video, channel, project, numbersByPost, youtube } = useIndex();
+  const { video, channel, project, numbersByPost, links } = useIndex();
   const source = video.get(post.videoId)!;
   const { platform, name } = channel.get(post.channelId)!;
   const { views, likes } = latest(numbersByPost.get(post.id));
   // YouTube publishes its scheduled videos by itself, and the next sync notices.
-  const automatic = !!post.externalId && youtube.has(post.channelId);
+  const automatic = !!post.externalId && links.has(post.channelId);
   const due = !automatic && post.status === "planned" && post.publishAt && post.publishAt <= timeKey();
   const late = post.status === "planned" && post.publishAt && post.publishAt.slice(0, 10) < dayKey();
   return (

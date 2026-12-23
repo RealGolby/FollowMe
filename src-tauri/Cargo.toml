@@ -1,6 +1,6 @@
 [package]
 name = "followme"
-version = "0.2.2"
+version = "0.3.0"
 description = "Personal desktop workspace for planning, scripting and tracking social videos."
 authors = ["Golby"]
 edition = "2024"

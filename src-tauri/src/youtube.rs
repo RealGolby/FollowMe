@@ -1,12 +1,12 @@
 //! Reads one channel: its uploads and counts, plus the reports only the owner can see.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use chrono::{DateTime, Days, Local, NaiveDate};
-use serde::Serialize;
+use chrono::{Days, Local, NaiveDate};
 use serde_json::Value;
 
 use crate::error::{AppError, Result, invalid};
 use crate::google::Google;
+use crate::platform::{Account, Fetched, State, Totals, Upload, count, local_time, round, text};
 
 /// The longest a report on single videos may be.
 const REPORT_ROWS: usize = 200;
@@ -14,77 +14,30 @@ const REPORT_ROWS: usize = 200;
 const PERIODS: [u64; 4] = [7, 28, 90, 365];
 const SHORT_SECONDS: i64 = 180;
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Account {
-    pub youtube_id: String,
-    pub title: String,
-    pub handle: String,
-    pub subscribers: Option<i64>,
-    pub videos: i64,
-    #[serde(skip)]
-    pub started: String,
-    #[serde(skip)]
-    pub uploads: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum State {
-    /// Public or unlisted since this local time.
-    Live { at: String, listed: bool },
-    /// Private until this local time.
-    Scheduled(String),
-    /// Private, or a stream that isn't over.
-    Hidden,
-}
-
-#[derive(Debug, Clone)]
-pub struct Upload {
-    pub id: String,
-    pub title: String,
-    pub description: String,
-    pub state: State,
-    pub short: bool,
-    pub views: Option<i64>,
-    pub likes: Option<i64>,
-    pub comments: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Totals {
-    pub shares: Option<i64>,
-    pub followers_gained: Option<i64>,
-    pub watch_hours: Option<f64>,
-    pub avg_watched: Option<f64>,
-}
-
-#[derive(Debug, Default)]
-pub struct Fetched {
+pub struct Channel {
     pub account: Account,
-    pub uploads: Vec<Upload>,
-    pub totals: HashMap<String, Totals>,
-    /// 'short' or 'long', once YouTube has counted the video as one.
-    pub kinds: HashMap<String, &'static str>,
-    /// Subscribers won minus lost per day, oldest first. The last two or three days are missing.
-    pub days: Vec<(String, i64)>,
-    /// Total views of each video at the end of a past day.
-    pub past_views: Vec<(String, HashMap<String, i64>)>,
-    /// Set when the reports failed. Views, likes and comments are fine without them.
-    pub warning: Option<String>,
+    started: String,
+    uploads: String,
 }
 
-pub fn account(google: &Google, access: &str) -> Result<Account> {
+pub fn channel(google: &Google, access: &str) -> Result<Channel> {
     let answer = google.data(access, "channels", &[("part", "snippet,statistics,contentDetails"), ("mine", "true")])?;
     let channel = &answer["items"][0];
     let Some(id) = channel["id"].as_str() else {
         return invalid("There is no YouTube channel on the account you chose. Pick the channel itself on Google's page.");
     };
-    Ok(Account {
-        youtube_id: id.into(),
+    let handle = text(&channel["snippet"]["customUrl"]);
+    let page = if handle.starts_with('@') { handle.clone() } else { format!("channel/{id}") };
+    let account = Account {
+        id: id.into(),
         title: text(&channel["snippet"]["title"]),
-        handle: text(&channel["snippet"]["customUrl"]),
-        subscribers: count(&channel["statistics"]["subscriberCount"]),
+        handle,
+        followers: count(&channel["statistics"]["subscriberCount"]),
         videos: count(&channel["statistics"]["videoCount"]).unwrap_or(0),
+        page: format!("https://www.youtube.com/{page}"),
+    };
+    Ok(Channel {
+        account,
         started: text(&channel["snippet"]["publishedAt"]).chars().take(10).collect(),
         uploads: text(&channel["contentDetails"]["relatedPlaylists"]["uploads"]),
     })
@@ -92,8 +45,8 @@ pub fn account(google: &Google, access: &str) -> Result<Account> {
 
 /// `known` are the videos already linked to a post, so a deleted one is noticed.
 pub fn fetch(google: &Google, access: &str, known: &[String], first: bool) -> Result<Fetched> {
-    let account = account(google, access)?;
-    let mut ids = upload_ids(google, access, &account.uploads)?;
+    let channel = channel(google, access)?;
+    let mut ids = upload_ids(google, access, &channel.uploads)?;
     ids.extend(known.iter().cloned());
     // YouTube's own list can hold the same video twice.
     let mut seen = HashSet::new();
@@ -104,10 +57,10 @@ pub fn fetch(google: &Google, access: &str, known: &[String], first: bool) -> Re
         let answer = google.data(access, "videos", &query)?;
         uploads.extend(answer["items"].as_array().into_iter().flatten().map(upload));
     }
-    let mut fetched = Fetched { account, uploads, ..Default::default() };
+    let mut fetched = Fetched { account: channel.account, uploads, ..Default::default() };
     let live: Vec<String> =
         fetched.uploads.iter().filter(|u| matches!(u.state, State::Live { .. })).map(|u| u.id.clone()).collect();
-    let started = match NaiveDate::parse_from_str(&fetched.account.started, "%Y-%m-%d") {
+    let started = match NaiveDate::parse_from_str(&channel.started, "%Y-%m-%d") {
         Ok(date) => date.to_string(),
         Err(_) => "2005-02-14".into(),
     };
@@ -116,7 +69,7 @@ pub fn fetch(google: &Google, access: &str, known: &[String], first: bool) -> Re
         .map_err(|error| ("Watch time and new subscribers are missing.", error))
         .and_then(|()| kinds(&videos, &live, &mut fetched).map_err(|error| ("Shorts are recognised by their length for now.", error)));
     match done {
-        Err((_, AppError::SignedOut)) => return Err(AppError::SignedOut),
+        Err((_, error @ AppError::SignedOut(_))) => return Err(error),
         Err((what, error)) => fetched.warning = Some(format!("{what} {error}")),
         Ok(()) => {}
     }
@@ -157,7 +110,9 @@ fn upload(item: &Value) -> Upload {
     };
     Upload {
         id: text(&item["id"]),
+        url: format!("https://youtu.be/{}", text(&item["id"])),
         title: text(&snippet["title"]),
+        titled: true,
         description: text(&snippet["description"]),
         state,
         short: (1..=SHORT_SECONDS).contains(&seconds),
@@ -225,16 +180,17 @@ fn reports(videos: &VideoReports, live: &[String], first: bool, fetched: &mut Fe
             ("sort", "day"),
         ],
     )?;
-    fetched.days = rows(&answer)
+    let changes: Vec<(String, i64)> = rows(&answer)
         .filter_map(|r| Some((r.first()?.as_str()?.to_string(), count(r.get(1)?)? - count(r.get(2)?)?)))
         .collect();
+    fetched.followers = fetched.account.followers.map(|now| past_counts(now, &changes)).unwrap_or_default();
 
     let metrics = "views,shares,subscribersGained,estimatedMinutesWatched,averageViewPercentage";
     for row in videos.all(metrics, &day(0), live)? {
         let number = |i: usize| row.get(i).and_then(Value::as_f64);
-        let round = |value: f64| (value * 100.0).round() / 100.0;
         let totals = Totals {
             shares: row.get(2).and_then(count),
+            saves: None,
             followers_gained: row.get(3).and_then(count),
             watch_hours: number(4).map(|minutes| round(minutes / 60.0)),
             avg_watched: number(5).map(round),
@@ -275,18 +231,16 @@ fn rows(answer: &Value) -> impl Iterator<Item = &Vec<Value>> {
     answer["rows"].as_array().into_iter().flatten().filter_map(Value::as_array).filter(|r| !r.is_empty())
 }
 
-fn text(value: &Value) -> String {
-    value.as_str().unwrap_or("").to_string()
-}
-
-/// The Data API sends counts as text, the reports as numbers.
-fn count(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_f64().map(|n| n.round() as i64)).or_else(|| value.as_str()?.parse().ok())
-}
-
-fn local_time(value: &Value) -> Option<String> {
-    let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
-    Some(time.with_timezone(&Local).format("%Y-%m-%dT%H:%M").to_string())
+/// YouTube only tells how the count changed each day, so earlier ones are worked out backwards from today's.
+/// `changes` starts with the oldest day. The last two or three days are missing.
+pub fn past_counts(now: i64, changes: &[(String, i64)]) -> Vec<(String, i64)> {
+    let mut count = now;
+    let days = changes.iter().rev().map(|(day, change)| {
+        let then = (day.clone(), count.max(0));
+        count -= change;
+        then
+    });
+    days.collect()
 }
 
 /// "PT1M5S" is 65. Unknown text is 0.

@@ -1,9 +1,9 @@
-import type { Channel, Post, Project, Video, YoutubeLink } from "./types";
+import type { Channel, Link, Post, Project, Video } from "./types";
 
 const HOUR = 3_600_000;
 
-/** Once an hour is plenty: views move slowly and Google limits how often an app may ask. */
-export function isDue(link: YoutubeLink, tried = 0, now = Date.now()) {
+/** Once an hour is plenty: views move slowly and platforms limit how often an app may ask. */
+export function isDue(link: Link, tried = 0, now = Date.now()) {
   if (link.signedOut || now - tried < HOUR) return false;
   return !link.syncedAt || now - new Date(link.syncedAt).getTime() >= HOUR;
 }
@@ -21,6 +21,6 @@ export function suggestProject(
   }
   const most = [...uses].sort((a, b) => b[1] - a[1])[0]?.[0];
   const same = projects.find((p) => p.name.toLowerCase() === channel.name.toLowerCase())?.id;
-  const place = channels.filter((c) => c.platform === "youtube").findIndex((c) => c.id === channel.id);
+  const place = channels.filter((c) => c.platform === channel.platform).findIndex((c) => c.id === channel.id);
   return most ?? same ?? projects[place]?.id ?? null;
 }

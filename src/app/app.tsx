@@ -20,10 +20,11 @@ import { useEffect, type CSSProperties } from "react";
 
 import { flushAutosaves } from "@/app/autosave";
 import { go, load, openOverlay, scopeTo, settled, useApp, useIndex, useWorkspace, type View } from "@/app/store";
-import { syncDue } from "@/app/youtube";
+import { syncDue } from "@/app/sync";
 import { formatCompact, latestFollowers } from "@/domain/numbers";
 import { languageName, PLATFORM_LABEL } from "@/domain/types";
 import { CalendarPage } from "@/pages/calendar";
+import { ConnectDialog } from "@/pages/connect-dialog";
 import { CreateDialog } from "@/pages/create-dialog";
 import { NumbersDialog } from "@/pages/numbers-dialog";
 import { NumbersPage } from "@/pages/numbers";
@@ -36,7 +37,6 @@ import { TodayPage } from "@/pages/today";
 import { TodosPage } from "@/pages/todos";
 import { VideoPage } from "@/pages/video";
 import { VideosPage } from "@/pages/videos";
-import { YoutubeDialog } from "@/pages/youtube-dialog";
 import { Button, IconButton, PlatformGlyph } from "@/ui/kit";
 
 type Tab = Exclude<View["name"], "video" | "settings">;
@@ -192,7 +192,7 @@ function Workspace() {
         <PostDialog key={overlay.post.id} post={overlay.post} isNew={overlay.isNew} live={overlay.live} />
       )}
       {overlay?.name === "numbers" && <NumbersDialog />}
-      {overlay?.name === "youtube" && <YoutubeDialog channelId={overlay.channelId} setup={overlay.setup} />}
+      {overlay?.name === "connect" && <ConnectDialog channelId={overlay.channelId} setup={overlay.setup} />}
     </>
   );
 }
@@ -222,7 +222,7 @@ function Page({ view }: { view: View }) {
 
 function Rail() {
   const ws = useWorkspace();
-  const { numbersByChannel, youtube } = useIndex();
+  const { numbersByChannel, links } = useIndex();
   const { view, projectId } = useApp();
   const active = ws.videos.filter((v) => !v.archived && v.stage !== "posted");
 
@@ -260,7 +260,7 @@ function Rail() {
         .filter((c) => !c.archived)
         .map((c) => {
           const followers = latestFollowers(numbersByChannel.get(c.id));
-          const signedOut = youtube.get(c.id)?.signedOut;
+          const signedOut = links.get(c.id)?.signedOut;
           const detail = signedOut ? "Sign in again" : c.login || (c.language && languageName(c.language));
           return (
             <button

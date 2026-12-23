@@ -38,7 +38,7 @@ import {
   type Project,
 } from "@/domain/types";
 import { ActionMenu, Button, Confirm, Dialog, Field, IconButton, PlatformGlyph } from "@/ui/kit";
-import { YoutubeStatus } from "@/ui/youtube-status";
+import { SyncStatus } from "@/ui/sync-status";
 
 export function SettingsPage() {
   return (
@@ -67,7 +67,7 @@ function SectionHead({ title, children, action }: { title: string; children: str
 
 function Channels() {
   const { channels } = useWorkspace();
-  const { youtube } = useIndex();
+  const { links } = useIndex();
   const [leaving, setLeaving] = useState<Channel | null>(null);
   const [editing, setEditing] = useState<{ channel: Channel; isNew: boolean } | null>(null);
   return (
@@ -97,7 +97,7 @@ function Channels() {
           </Button>
         }
       >
-        Everywhere you post. Connected YouTube channels bring in their videos and numbers by themselves.
+        Everywhere you post. Connected channels bring in their videos and numbers by themselves.
       </SectionHead>
       <div className="-mx-3.5">
         {channels.map((c) => (
@@ -110,11 +110,11 @@ function Channels() {
                   .filter(Boolean)
                   .join(" · ")}
               </span>
-              {youtube.get(c.id)?.error && (
-                <span className="selectable block text-[13px] text-late">{youtube.get(c.id)!.error}</span>
+              {links.get(c.id)?.error && (
+                <span className="selectable block text-[13px] text-late">{links.get(c.id)!.error}</span>
               )}
             </div>
-            {!c.archived && <YoutubeStatus channel={c} small />}
+            {!c.archived && <SyncStatus channel={c} small />}
             <IconButton
               label={c.archived ? `Show ${c.name}` : `Hide ${c.name}`}
               onClick={() => void saveChannel({ ...c, archived: !c.archived })}
@@ -124,7 +124,7 @@ function Channels() {
             <IconButton label={`Edit ${c.name}`} onClick={() => setEditing({ channel: c, isNew: false })}>
               <Pencil size={16} />
             </IconButton>
-            {youtube.has(c.id) && (
+            {links.has(c.id) && (
               <ActionMenu
                 trigger={
                   <IconButton label={`More for ${c.name}`}>
@@ -133,11 +133,11 @@ function Channels() {
                 }
                 entries={[
                   {
-                    label: "Change Google access",
+                    label: c.platform === "instagram" ? "Use a new token" : "Change Google access",
                     icon: KeyRound,
-                    onSelect: () => openOverlay({ name: "youtube", channelId: c.id, setup: true }),
+                    onSelect: () => openOverlay({ name: "connect", channelId: c.id, setup: true }),
                   },
-                  { label: "Disconnect YouTube", icon: Unlink, onSelect: () => setLeaving(c) },
+                  { label: `Disconnect ${PLATFORM_LABEL[c.platform]}`, icon: Unlink, onSelect: () => setLeaving(c) },
                 ]}
               />
             )}
@@ -147,10 +147,14 @@ function Channels() {
       {leaving && (
         <Confirm
           title={`Disconnect ${leaving.name}?`}
-          description="Syncing stops and Google forgets this sign-in. The numbers that came from YouTube are deleted here, because Google's rules ask for it. Your videos, scripts and posts stay."
+          description={
+            leaving.platform === "instagram"
+              ? "Syncing stops and FollowMe deletes its token. The numbers that came from Instagram are deleted here. Your videos, scripts and posts stay."
+              : "Syncing stops and Google forgets this sign-in. The numbers that came from YouTube are deleted here, because Google's rules ask for it. Your videos, scripts and posts stay."
+          }
           action="Disconnect"
           onClose={() => setLeaving(null)}
-          onConfirm={() => void write("youtube_disconnect", { channelId: leaving.id })}
+          onConfirm={() => void write("disconnect_channel", { channelId: leaving.id })}
         />
       )}
       {editing && <ChannelDialog key={editing.channel.id} {...editing} onClose={() => setEditing(null)} />}
@@ -160,7 +164,7 @@ function Channels() {
 
 function ChannelDialog({ channel, isNew, onClose }: { channel: Channel; isNew: boolean; onClose: () => void }) {
   const { channels, posts, projects } = useWorkspace();
-  const link = useIndex().youtube.get(channel.id);
+  const link = useIndex().links.get(channel.id);
   const [draft, setDraft] = useState(channel);
   const [project, setProject] = useState(link?.projectId ?? "");
   const set = (patch: Partial<Channel>) => setDraft({ ...draft, ...patch });
@@ -177,7 +181,7 @@ function ChannelDialog({ channel, isNew, onClose }: { channel: Channel; isNew: b
         onSubmit={async (event) => {
           event.preventDefault();
           if (link && project !== (link.projectId ?? ""))
-            void write("youtube_set_project", { channelId: channel.id, projectId: project || null });
+            void write("set_link_project", { channelId: channel.id, projectId: project || null });
           if (await saveChannel(draft)) onClose();
         }}
       >
@@ -372,7 +376,7 @@ const KIND: Record<string, string> = {
   daily: "Automatic",
   manual: "Made by you",
   "before-restore": "Before a restore",
-  "before-import": "Before connecting YouTube",
+  "before-import": "Before connecting a channel",
   "before-update": "Before an update",
 };
 

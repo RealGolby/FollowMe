@@ -60,6 +60,8 @@ pub struct Script {
     pub language: String,
     #[serde(default)]
     pub updated_at: String,
+    pub text: String,
+    /// Empty unless the script was split into scenes. Then they hold everything.
     pub scenes: Vec<Scene>,
 }
 
@@ -97,9 +99,9 @@ pub struct Post {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct YoutubeLink {
+pub struct Link {
     pub channel_id: String,
-    /// The channel's name on YouTube.
+    /// The channel's name on the platform.
     pub title: String,
     pub project_id: Option<String>,
     pub synced_at: Option<String>,
@@ -143,7 +145,7 @@ pub struct Workspace {
     pub posts: Vec<Post>,
     pub post_numbers: Vec<PostNumbers>,
     pub channel_numbers: Vec<ChannelNumbers>,
-    pub youtube: Vec<YoutubeLink>,
+    pub links: Vec<Link>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

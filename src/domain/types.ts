@@ -49,6 +49,8 @@ export interface Script {
   videoId: string;
   language: string;
   updatedAt?: string;
+  text: string;
+  /** Empty unless the script was split into scenes. Then they hold everything. */
   scenes: Scene[];
 }
 
@@ -78,9 +80,10 @@ export interface Post {
   missing?: boolean;
 }
 
-export interface YoutubeLink {
+/** A channel that syncs with its platform. */
+export interface Link {
   channelId: string;
-  /** The channel's name on YouTube. */
+  /** The channel's name on the platform. */
   title: string;
   projectId: string | null;
   syncedAt: string | null;
@@ -121,7 +124,7 @@ export interface Workspace {
   posts: Post[];
   postNumbers: PostNumbers[];
   channelNumbers: ChannelNumbers[];
-  youtube: YoutubeLink[];
+  links: Link[];
 }
 
 export interface BackupFile {
@@ -148,6 +151,9 @@ export const PLATFORM_LABEL: Record<Platform, string> = {
   facebook: "Facebook",
   x: "X",
 };
+
+/** Platforms that fill in their own posts and numbers once a channel is connected. */
+export const CONNECTABLE: Platform[] = ["youtube", "instagram"];
 
 export const FORMAT_LABEL: Record<Format, string> = { short: "Short", long: "Long" };
 

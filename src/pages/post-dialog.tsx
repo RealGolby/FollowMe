@@ -31,6 +31,13 @@ const LABELS: Record<keyof Metrics, string> = {
   avgWatched: "Average watched (%)",
   clickRate: "Click rate (%)",
 };
+/** What a connected channel fills in by itself, and what is left to type. */
+const FILLED_IN: Partial<Record<Platform, string>> = {
+  youtube:
+    "YouTube fills these in. Only the click rate is up to you, because Google doesn't share it with apps like this one.",
+  instagram:
+    "Instagram fills in views, likes, comments, shares, saves and watch time. It doesn't share the others for Reels.",
+};
 const DECIMAL = new Set<keyof Metrics>(["watchHours", "avgWatched", "clickRate"]);
 
 /** A plan that has passed is most likely when it went out. */
@@ -42,13 +49,13 @@ const wentLive = (post: Post): Post => ({
 
 export function PostDialog({ post, isNew, live }: { post: Post; isNew: boolean; live?: boolean }) {
   const { channels } = useWorkspace();
-  const { video, channel, youtube } = useIndex();
+  const { video, channel, links } = useIndex();
   const [draft, setDraft] = useState(() => (live ? wentLive(post) : post));
   const [tab, setTab] = useState<"post" | "numbers">("post");
   const source = video.get(post.videoId);
   const { platform, language } = channel.get(draft.channelId)!;
   /** Live on a connected channel. The next sync would undo any change made here. */
-  const mirrored = !!post.externalId && post.status === "posted" && youtube.has(post.channelId);
+  const mirrored = !!post.externalId && post.status === "posted" && links.has(post.channelId);
   const changed = JSON.stringify(draft) !== JSON.stringify(post);
   const set = (patch: Partial<Post>) => setDraft({ ...draft, ...patch });
   const titleLimit = TITLE_LIMIT[platform];
@@ -60,7 +67,7 @@ export function PostDialog({ post, isNew, live }: { post: Post; isNew: boolean; 
   }
   return (
     <Dialog
-      title={isNew ? "Plan a post" : mirrored ? "YouTube post" : "Edit post"}
+      title={isNew ? "Plan a post" : mirrored ? `${PLATFORM_LABEL[platform]} post` : "Edit post"}
       description={source?.title}
       width={620}
       locked={changed}
@@ -89,7 +96,11 @@ export function PostDialog({ post, isNew, live }: { post: Post; isNew: boolean; 
             void submit();
           }}
         >
-          {mirrored && <p className="text-soft">This comes from YouTube. Change it there and it updates here.</p>}
+          {mirrored && (
+            <p className="text-soft">
+              This comes from {PLATFORM_LABEL[platform]}. Change it there and it updates here.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-4">
             <Field label="Channel">
               <select
@@ -229,7 +240,9 @@ export function PostDialog({ post, isNew, live }: { post: Post; isNew: boolean; 
 }
 
 function PostNumbersForm({ post, synced }: { post: Post; synced: boolean }) {
-  const rows = useIndex().numbersByPost.get(post.id) ?? [];
+  const { numbersByPost, channel } = useIndex();
+  const rows = numbersByPost.get(post.id) ?? [];
+  const { platform } = channel.get(post.channelId)!;
   const [day, setDay] = useState(dayKey());
   const [typed, setTyped] = useState<Partial<Record<keyof Metrics, string>>>({});
   const saved = rows.find((r) => r.day === day);
@@ -255,9 +268,8 @@ function PostNumbersForm({ post, synced }: { post: Post; synced: boolean }) {
       }}
     >
       <p className="mb-4 text-soft">
-        {synced
-          ? "YouTube fills these in. Only the click rate is up to you, because Google doesn't share it with apps like this one."
-          : "Type the totals the platform shows. Leave a field empty if you don't have it."}
+        {(synced && FILLED_IN[platform]) ||
+          "Type the totals the platform shows. Leave a field empty if you don't have it."}
       </p>
       <div className="grid grid-cols-3 gap-4">
         <Field label="Day">

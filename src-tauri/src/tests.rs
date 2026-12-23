@@ -75,6 +75,7 @@ pub fn script(id: &str, language: &str, lines: &[&str]) -> Script {
         video_id: "a".into(),
         language: language.into(),
         updated_at: String::new(),
+        text: String::new(),
         scenes: lines
             .iter()
             .enumerate()
@@ -152,6 +153,11 @@ fn scripts_keep_scene_order_per_language() {
     assert_eq!(scripts[0].scenes, reordered.scenes);
     assert_eq!(scripts[1].scenes[0].spoken, "Hi");
     assert!(db.save_script(&script("other", "cs", &[])).is_err());
+    // Turned into one text and back.
+    let text = Script { text: "Hi\n(cut)\nthere".into(), ..script("en", "en", &[]) };
+    db.save_script(&text).unwrap();
+    let saved = db.load().unwrap().scripts.remove(1);
+    assert_eq!((saved.text.as_str(), saved.scenes.len()), ("Hi\n(cut)\nthere", 0));
 }
 
 #[test]

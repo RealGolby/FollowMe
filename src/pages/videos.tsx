@@ -173,7 +173,7 @@ export function VideoCard({
   const { project, channel, postsByVideo, todosByVideo, scriptsByVideo } = useIndex();
   const posts = postsByVideo.get(video.id) ?? [];
   const todos = todosByVideo.get(video.id) ?? [];
-  const words = Math.max(0, ...(scriptsByVideo.get(video.id) ?? []).map((s) => scriptWords(s.scenes)));
+  const words = Math.max(0, ...(scriptsByVideo.get(video.id) ?? []).map(scriptWords));
   const late = video.targetDate && video.stage !== "posted" && video.targetDate < dayKey();
   return (
     <button

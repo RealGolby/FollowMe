@@ -9,10 +9,15 @@ pub enum AppError {
     Integrity(String),
     #[error("The database is unavailable. Restart FollowMe.")]
     LockPoisoned,
-    #[error("Google ended this sign-in. Sign in again.")]
-    SignedOut,
-    #[error("Couldn't reach Google. Check your internet connection.")]
-    Offline,
+    #[error("{0} ended this sign-in. Sign in again.")]
+    SignedOut(&'static str),
+    /// The sign-in works, but isn't allowed to read this.
+    #[error("{0}")]
+    Refused(String),
+    #[error("Instagram wants fewer requests for now. Syncing works again within a few hours.")]
+    Busy,
+    #[error("Couldn't reach {0}. Check your internet connection.")]
+    Offline(&'static str),
     #[error("YouTube couldn't find that.")]
     NotFound,
     #[error("Database error: {0}")]

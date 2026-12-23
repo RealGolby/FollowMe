@@ -675,6 +675,18 @@
   .stages button[aria-current] {
     color: var(--ink);
   }
+  .script-text {
+    display: block;
+    width: 100%;
+    min-height: max(320px, calc(100vh - 330px));
+    padding: 22px 26px;
+    font-size: 17px;
+    line-height: 1.65;
+    outline: none;
+    resize: none;
+    /* Grows with the text, so only the page scrolls. */
+    field-sizing: content;
+  }
   .scene {
     position: relative;
     display: grid;
