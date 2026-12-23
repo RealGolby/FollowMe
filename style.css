@@ -1,0 +1,68 @@
+:root {
+  color-scheme: dark;
+  --ink: #f5f6f7;
+  --soft: #b3b7bf;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(60rem 40rem at 0% -10%, rgb(52 199 123 / 0.13), transparent 70%),
+    radial-gradient(60rem 44rem at 110% 20%, rgb(61 139 255 / 0.12), transparent 70%),
+    radial-gradient(60rem 40rem at 40% 115%, rgb(140 98 255 / 0.12), transparent 70%),
+    #0b0c0e;
+  background-attachment: fixed;
+  color: var(--soft);
+  font: 400 17px/1.65 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+main {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: clamp(2.5rem, 9vw, 6rem) 1.5rem;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 2.5rem;
+}
+header a {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: none;
+}
+h1,
+h2 {
+  color: var(--ink);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+h1 {
+  margin: 0 0 1rem;
+  font-size: clamp(2rem, 6vw, 2.75rem);
+  letter-spacing: -0.02em;
+}
+h2 {
+  margin: 2.5rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+p,
+ul {
+  margin: 0 0 1rem;
+}
+ul {
+  padding-left: 1.2rem;
+}
+li {
+  margin-bottom: 0.4rem;
+}
+a {
+  color: var(--ink);
+  text-underline-offset: 0.2em;
+}
